@@ -120,6 +120,9 @@ class WalletBackupTest(RavenTestFramework):
 
         self.log.info("Backing up")
         tmpdir = self.options.tmpdir
+        # Verify backupwallet also overwrites an existing destination.
+        with open(tmpdir + "/node0/wallet.bak", "wb") as backup_file:
+            backup_file.write(b"existing backup")
         self.nodes[0].backupwallet(tmpdir + "/node0/wallet.bak")
         self.nodes[0].dumpwallet(tmpdir + "/node0/wallet.dump")
         self.nodes[1].backupwallet(tmpdir + "/node1/wallet.bak")
