@@ -23,7 +23,7 @@ from pathlib import Path
 import sys
 d = Path(sys.argv[1])
 p = d / 'packages/boost.mk'
-s = p.read_text()
+s = p.read_text().replace('https://boostorg.jfrog.io/artifactory/main/release/', 'https://archives.boost.io/release/')
 old = 'define $(package)_preprocess_cmds\n'
 assert s.count(old) == 1
 s = s.replace(old, old + "  sed -i 's/#if PTHREAD_STACK_MIN > 0/#ifdef PTHREAD_STACK_MIN/' boost/thread/pthread/thread_data.hpp && " + chr(92) + "\n")

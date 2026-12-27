@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: pr1278-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   validate:
     if: github.repository == 'kcpunk666/Ravencoin'
@@ -77,23 +77,26 @@ jobs:
           path: |
             ${{ runner.temp }}/raven-cache/sources
             ${{ runner.temp }}/raven-cache/built
-          key: pr1278-pinned-ubuntu22-v1-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
       - name: Build candidate or control without tracked source changes
+        id: build
         working-directory: target
-        run: bash ../harness/.github/scripts/pr1278-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/pr1278-build.sh 2>&1 | tee "$EVIDENCE/build.log"
       - name: Run selected wallet, asset, chain and RPC tests
-        if: ${{ always() && !cancelled() && hashFiles('target/src/ravend') != '' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: bash ../harness/.github/scripts/pr1278-regtest.sh
       - name: Build and run C++ unit tests
-        if: ${{ always() && !cancelled() && hashFiles('target/src/ravend') != '' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: |
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
           src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/unit.log"
       - name: Run standard functional test matrix
-        if: ${{ always() && !cancelled() && hashFiles('target/src/ravend') != '' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: |
           set -euo pipefail
