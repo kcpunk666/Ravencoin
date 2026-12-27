@@ -35,7 +35,7 @@ jobs:
             profile: pinned
     env:
       JOBS: '4'
-      EVIDENCE: ${{ runner.temp }}/pr1278-evidence
+      EVIDENCE: ${{ github.workspace }}/pr1278-evidence
       TARGET_SHA: ${{ matrix.revision }}
       PROFILE: ${{ matrix.profile }}
     steps:
@@ -113,6 +113,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pr1278-${{ matrix.lane }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/pr1278-evidence
+          path: ${{ github.workspace }}/pr1278-evidence
           retention-days: 30
           if-no-files-found: warn
