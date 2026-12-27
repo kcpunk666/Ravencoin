@@ -1,0 +1,64 @@
+name: Asset pagination regtest
+on:
+  push:
+    branches:
+      - ci/asset-negative-pagination
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: asset-pagination-regtest-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux-wallet:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils python3 curl ca-certificates
+      - name: Restore pinned dependency cache
+        id: dependency-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: raven-wallet-ubuntu22-v1-${{ hashFiles('depends/**', '.github/scripts/asset-pagination-build.sh') }}
+      - name: Build patched daemon and CLI
+        run: bash .github/scripts/asset-pagination-build.sh
+      - name: Save pinned dependency cache
+        if: steps.dependency-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
+      - name: Run asset and index functional regression tests
+        run: bash .github/scripts/asset-pagination-regtest.sh
+      - name: Build and run C++ unit test binary
+        if: ${{ always() && !cancelled() }}
+        run: |
+          set -euo pipefail
+          if [[ ! -x src/ravend ]]; then
+            echo "Daemon build failed; unit test stage cannot run." | tee -a ci-evidence/unit.log
+            exit 1
+          fi
+          make -C src -j"$JOBS" test/test_raven 2>&1 | tee ci-evidence/unit-build.log
+          src/test/test_raven --log_level=test_suite 2>&1 | tee ci-evidence/unit.log
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ravencoin-pagination-evidence-${{ github.run_id }}
+          path: ci-evidence/
+          retention-days: 30
+          if-no-files-found: warn
