@@ -21,12 +21,12 @@ jobs:
           - lane: fixed-modern
             os: ubuntu-24.04
             repo: kcpunk666/Ravencoin
-            revision: 2cc13f2f112890d6f6f1fb2197bb9d39b5e1713f
+            revision: a40f5d72a4bf2a7ca36432e6ca29499f34d4798b
             profile: modern
           - lane: fixed-pinned
             os: ubuntu-22.04
             repo: kcpunk666/Ravencoin
-            revision: 2cc13f2f112890d6f6f1fb2197bb9d39b5e1713f
+            revision: a40f5d72a4bf2a7ca36432e6ca29499f34d4798b
             profile: pinned
     env:
       JOBS: '4'
@@ -90,8 +90,16 @@ jobs:
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
           timeout 30m src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/unit.log"
-      - name: Run standard functional test matrix
+      - name: Build functional hashing helper
+        id: hash_helper
         if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Run standard functional test matrix
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' }}
         working-directory: target
         run: |
           set -euo pipefail
