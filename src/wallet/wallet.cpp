@@ -1709,8 +1709,8 @@ void CWalletTx::GetAmounts(std::list<COutputEntry>& listReceived,
         if (!txout.scriptPubKey.IsAssetScript()) {
             COutputEntry output = {address, txout.nValue, (int) i};
 
-            // Mark as "sent" if we debited and output is not ours
-            if (nDebit > 0 && !(fIsMine & filter))
+            // Preserve legacy RVN accounting for non-change outputs, including self-sends.
+            if (nDebit > 0)
                 listSent.push_back(output);
 
             // If we are receiving the output, add it as a "received" entry
