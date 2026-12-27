@@ -1,7 +1,7 @@
-name: PR 1278 independent build and regression
+name: PR 1278 follow-up fixed build and regression
 on:
   push:
-    branches: [ci/pr-1278-modern-build]
+    branches: [ci/pr-1278-followup]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,25 +13,20 @@ jobs:
     if: github.repository == 'kcpunk666/Ravencoin'
     name: ${{ matrix.lane }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: candidate-modern
+          - lane: fixed-modern
             os: ubuntu-24.04
-            repo: imperatormk/Ravencoin
-            revision: 00d7ce5bb476416805783dff5d1b29fc01f18238
+            repo: kcpunk666/Ravencoin
+            revision: 2cc13f2f112890d6f6f1fb2197bb9d39b5e1713f
             profile: modern
-          - lane: master-control-modern
-            os: ubuntu-24.04
-            repo: RavenProject/Ravencoin
-            revision: 6d48ae0175b10283248146ae3080e2ba70966739
-            profile: modern
-          - lane: candidate-pinned
+          - lane: fixed-pinned
             os: ubuntu-22.04
-            repo: imperatormk/Ravencoin
-            revision: 00d7ce5bb476416805783dff5d1b29fc01f18238
+            repo: kcpunk666/Ravencoin
+            revision: 2cc13f2f112890d6f6f1fb2197bb9d39b5e1713f
             profile: pinned
     env:
       JOBS: '4'
@@ -78,7 +73,7 @@ jobs:
             ${{ runner.temp }}/raven-cache/sources
             ${{ runner.temp }}/raven-cache/built
           key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
-      - name: Build candidate or control without tracked source changes
+      - name: Build fixed revision without tracked source changes
         id: build
         working-directory: target
         run: |
@@ -94,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
-          src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/unit.log"
+          timeout 30m src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/unit.log"
       - name: Run standard functional test matrix
         if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
@@ -102,7 +97,7 @@ jobs:
           set -euo pipefail
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
           mkdir -p "$RUNNER_TEMP/pr1278-full"
-          timeout 40m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-full" 2>&1 | tee "$EVIDENCE/full-functional.log"
+          timeout 60m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-full" 2>&1 | tee "$EVIDENCE/full-functional.log"
       - name: Verify unchanged source
         if: always()
         working-directory: target

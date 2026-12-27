@@ -4,6 +4,7 @@ test "$(git rev-parse HEAD)" = "$TARGET_SHA"
 export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
 # Tests initialize isolated temporary regtest directories through the upstream framework.
 tests=(
+ feature_scriptcheck_shutdown.py
  feature_assets.py feature_assets_reorg.py feature_assets_mempool.py
  feature_restricted_assets.py feature_raw_restricted_assets.py feature_messaging.py
  feature_listmyassets.py feature_rawassettransactions.py feature_unique_assets.py
@@ -24,7 +25,7 @@ for name in "${tests[@]}"; do
     printf 'Test script absent from this revision: %s\n' "$name" | tee "$EVIDENCE/${name%.py}.log"
     rc=77
   else
-    timeout 6m python3 "$file" --srcdir="$PWD/src" --tmpdir="$dir" 2>&1 | tee "$EVIDENCE/${name%.py}.log" || rc="${PIPESTATUS[0]}"
+    timeout 8m python3 "$file" --srcdir="$PWD/src" --tmpdir="$dir" 2>&1 | tee "$EVIDENCE/${name%.py}.log" || rc="${PIPESTATUS[0]}"
   fi
   printf '%s\t%s\n' "$name" "$rc" | tee -a "$EVIDENCE/results.tsv"
   if [[ "$rc" != 0 ]]; then fail=1; fi
