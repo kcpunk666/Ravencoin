@@ -21,17 +21,12 @@ jobs:
           - lane: fixed-modern
             os: ubuntu-24.04
             repo: kcpunk666/Ravencoin
-            revision: c60b6bc7e85eda66e73cb7cff6c865de81d5ca4d
+            revision: 28a9532b49a00484b377220a551a44c0a5145370
             profile: modern
           - lane: fixed-pinned
             os: ubuntu-22.04
             repo: kcpunk666/Ravencoin
-            revision: c60b6bc7e85eda66e73cb7cff6c865de81d5ca4d
-            profile: pinned
-          - lane: master-control-pinned
-            os: ubuntu-22.04
-            repo: RavenProject/Ravencoin
-            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+            revision: 28a9532b49a00484b377220a551a44c0a5145370
             profile: pinned
     env:
       JOBS: '4'
@@ -86,7 +81,7 @@ jobs:
           set -euo pipefail
           bash ../harness/.github/scripts/pr1278-build.sh 2>&1 | tee "$EVIDENCE/build.log"
       - name: Run selected wallet, asset, chain and RPC tests
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.lane != 'master-control-pinned' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: bash ../harness/.github/scripts/pr1278-regtest.sh
       - name: Build and run C++ unit tests
@@ -112,7 +107,7 @@ jobs:
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
           mkdir -p "$RUNNER_TEMP/pr1278-full"
           timeout 60m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-full" 2>&1 | tee "$EVIDENCE/full-functional.log"
-      - name: Repeat both intermittent functional tests independently
+      - name: Repeat intermittent shutdown, P2P and RPC user tests independently
         if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' }}
         working-directory: target
         run: |
@@ -123,7 +118,7 @@ jobs:
           failed=0
           for i in 1 2 3; do
             rc=0
-            timeout 5m python3 test/functional/test_runner.py --jobs=1 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-repeats" feature_shutdown.py p2p_leak_tx.py 2>&1 | tee "$EVIDENCE/repeat-$i.log" || rc="${PIPESTATUS[0]}"
+            timeout 5m python3 test/functional/test_runner.py --jobs=1 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-repeats" feature_shutdown.py p2p_leak_tx.py rpc_users.py 2>&1 | tee "$EVIDENCE/repeat-$i.log" || rc="${PIPESTATUS[0]}"
             printf '%s\t%s\n' "$i" "$rc" | tee -a "$EVIDENCE/repeat-results.tsv"
             if [[ "$rc" != 0 ]]; then failed=1; fi
           done
