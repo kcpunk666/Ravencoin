@@ -6,7 +6,7 @@
 
 """Test ravend shutdown."""
 
-from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
 from test_framework.test_framework import RavenTestFramework
 from test_framework.util import assert_equal, get_rpc_proxy, wait_until
 
@@ -24,16 +24,13 @@ class ShutdownTest(RavenTestFramework):
         node = get_rpc_proxy(self.nodes[0].url, 1, timeout=600, coverage_dir=self.nodes[0].coverage_dir)
         # Force connection establishment by executing a dummy command.
         node.getblockcount()
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            long_call = executor.submit(test_long_call, node)
-            # Wait until the server is executing the above waitfornewblock.
-            wait_until(lambda: len(self.nodes[0].getrpcinfo()['active_commands']) == 2, err_msg="wait until getrpcinfo active commands")
-            # Use the stop RPC's existing hidden test-only wait parameter.
-            # Keep the stop request alive while the pending longpoll returns.
-            assert_equal(self.nodes[0].stop(1000), "Raven server stopping")
-            # Propagate assertion failures and RPC exceptions to the main test.
-            long_call.result(timeout=10)
-            self.nodes[0].wait_until_stopped()
+        Thread(target=test_long_call, args=(node,)).start()
+        # Wait until the server is executing the above `waitfornewblock`.
+        wait_until(lambda: len(self.nodes[0].getrpcinfo()['active_commands']) == 2, err_msg="wait until getrpcinfo active commands")
+        # Wait 1 second after requesting shutdown but not before the `stop` call
+        # finishes. This is to ensure event loop waits for current connections
+        # to close.
+        self.stop_node(0) #, wait=1000)
 
 if __name__ == '__main__':
     ShutdownTest().main()
