@@ -21,12 +21,17 @@ jobs:
           - lane: fixed-modern
             os: ubuntu-24.04
             repo: kcpunk666/Ravencoin
-            revision: 28a9532b49a00484b377220a551a44c0a5145370
+            revision: 7719821ef61110f34ecd95f9662fa7c7bdeac54d
             profile: modern
           - lane: fixed-pinned
             os: ubuntu-22.04
             repo: kcpunk666/Ravencoin
-            revision: 28a9532b49a00484b377220a551a44c0a5145370
+            revision: 7719821ef61110f34ecd95f9662fa7c7bdeac54d
+            profile: pinned
+          - lane: control-pinned
+            os: ubuntu-22.04
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
             profile: pinned
     env:
       JOBS: '4'
@@ -81,11 +86,11 @@ jobs:
           set -euo pipefail
           bash ../harness/.github/scripts/pr1278-build.sh 2>&1 | tee "$EVIDENCE/build.log"
       - name: Run selected wallet, asset, chain and RPC tests
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.lane != 'control-pinned' }}
         working-directory: target
         run: bash ../harness/.github/scripts/pr1278-regtest.sh
       - name: Build and run C++ unit tests
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.lane != 'control-pinned' }}
         working-directory: target
         run: |
           set -euo pipefail
@@ -93,14 +98,14 @@ jobs:
           timeout 30m src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/unit.log"
       - name: Build functional hashing helper
         id: hash_helper
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.lane != 'control-pinned' }}
         working-directory: target
         run: |
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
           test -x src/test/test_raven_hash
       - name: Run standard functional test matrix
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' && matrix.lane != 'control-pinned' }}
         working-directory: target
         run: |
           set -euo pipefail
@@ -108,7 +113,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pr1278-full"
           timeout 60m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=80 --tmpdirprefix="$RUNNER_TEMP/pr1278-full" 2>&1 | tee "$EVIDENCE/full-functional.log"
       - name: Repeat intermittent shutdown, P2P and RPC user tests independently
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.hash_helper.outcome == 'success' && matrix.lane != 'control-pinned' }}
         working-directory: target
         run: |
           set -euo pipefail
@@ -123,6 +128,10 @@ jobs:
             if [[ "$rc" != 0 ]]; then failed=1; fi
           done
           exit "$failed"
+      - name: Compare strict shutdown diagnostics (not part of candidate)
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: bash ../harness/.github/scripts/pr1278-shutdown-control.sh
       - name: Verify unchanged source
         if: always()
         working-directory: target
