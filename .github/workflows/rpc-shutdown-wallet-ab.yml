@@ -1,0 +1,118 @@
+name: RPC shutdown wallet A-B comparison
+on:
+  push:
+    branches: [ci/rpc-shutdown-wallet-ab]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rpc-wallet-ab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master-pinned
+            event: pinned
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate-pinned
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: 53af3a16e441ea186efe20f276aff12878bde07d
+          - lane: master-legacy
+            event: legacy
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate-legacy
+            event: legacy
+            repo: kcpunk666/Ravencoin
+            revision: 53af3a16e441ea186efe20f276aff12878bde07d
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/wallet-ab-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        id: helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Repeat wallet tests serially and concurrently
+        working-directory: target
+        run: |
+          set -euo pipefail
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          python3 -m compileall -q test/functional 2>&1 | tee "$EVIDENCE/python-compile.log"
+          timeout 60m python3 ../harness/.github/scripts/rpc-wallet-ab.py --target "$PWD" --evidence "$EVIDENCE" --work "$RUNNER_TEMP/wallet-ab" --rounds 5 2>&1 | tee "$EVIDENCE/experiment.log"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-ab-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/wallet-ab-evidence
+          retention-days: 30
+          if-no-files-found: warn
