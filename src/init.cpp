@@ -50,6 +50,7 @@
 #include "assets/snapshotrequestdb.h"
 #ifdef ENABLE_WALLET
 #include "wallet/init.h"
+#include "wallet/rpcwallet.h"
 #include <wallet/wallet.h>
 #endif
 #include "warnings.h"
@@ -202,6 +203,7 @@ void PrepareShutdown()
     StopRPC();
     StopHTTPServer();
 #ifdef ENABLE_WALLET
+    SetWalletRPCScheduler(nullptr);
     FlushWallets();
 #endif
     GenerateRavens(false, 0, GetParams());
@@ -1324,11 +1326,11 @@ bool AppInitLockDataDirectory()
     return true;
 }
 
-CScheduler* pScheduler = nullptr;
-
 bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 {
-    pScheduler = &scheduler;
+#ifdef ENABLE_WALLET
+    SetWalletRPCScheduler(&scheduler);
+#endif
     const CChainParams& chainparams = GetParams();
     // ********************************************************* Step 4a: application initialization
 #ifndef WIN32

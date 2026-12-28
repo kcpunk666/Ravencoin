@@ -10,9 +10,13 @@
 
 class CRPCTable;
 class CWallet;
+class CScheduler;
 class JSONRPCRequest;
 
 void RegisterWalletRPCCommands(CRPCTable &t);
+
+/** Set before serving wallet RPCs, clear after RPC workers have exited. */
+void SetWalletRPCScheduler(CScheduler* scheduler);
 
 /**
  * Figures out what wallet, if any, to use for a JSONRPCRequest.

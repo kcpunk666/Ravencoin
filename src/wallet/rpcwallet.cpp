@@ -26,6 +26,7 @@
 #include "utilmoneystr.h"
 #include "wallet/coincontrol.h"
 #include "wallet/feebumper.h"
+#include "wallet/rpcwallet.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 
@@ -3009,7 +3010,14 @@ UniValue listwallets(const JSONRPCRequest& request)
     return obj;
 }
 
-extern CScheduler* pScheduler; // defined in init.cpp
+// The scheduler is supplied by node initialization before the RPC server starts.
+// It is cleared after HTTP workers stop, avoiding a dependency on init.cpp.
+static CScheduler* g_wallet_rpc_scheduler = nullptr;
+
+void SetWalletRPCScheduler(CScheduler* scheduler)
+{
+    g_wallet_rpc_scheduler = scheduler;
+}
 
 UniValue createwallet(const JSONRPCRequest& request)
 {
@@ -3056,8 +3064,8 @@ UniValue createwallet(const JSONRPCRequest& request)
     vpwallets.push_back(pwallet);
 
     // Run post-init if scheduler is available
-    if (pScheduler) {
-        pwallet->postInitProcess(*pScheduler);
+    if (g_wallet_rpc_scheduler) {
+        pwallet->postInitProcess(*g_wallet_rpc_scheduler);
     }
 
     UniValue obj(UniValue::VOBJ);
@@ -3106,8 +3114,8 @@ UniValue loadwallet(const JSONRPCRequest& request)
 
     vpwallets.push_back(pwallet);
 
-    if (pScheduler) {
-        pwallet->postInitProcess(*pScheduler);
+    if (g_wallet_rpc_scheduler) {
+        pwallet->postInitProcess(*g_wallet_rpc_scheduler);
     }
 
     UniValue obj(UniValue::VOBJ);
