@@ -87,5 +87,22 @@ class MultiWalletTest(RavenTestFramework):
         assert_equal(batch[0]["result"]["chain"], "regtest")
         assert_equal(batch[1]["result"]["walletname"], "w1")
 
+        # Runtime creation and loading both need the node's wallet RPC scheduler.
+        node = self.nodes[0]
+        self.log.info("Create a wallet using RPC, then reload it after a restart")
+        assert_equal(node.createwallet("runtime_wallet")["name"], "runtime_wallet")
+        dynamic_wallet = node.get_wallet_rpc("runtime_wallet")
+        address = dynamic_wallet.getnewaddress()
+        assert_equal(dynamic_wallet.validateaddress(address)["ismine"], True)
+        assert_equal(set(node.listwallets()), {"w1", "w2", "w3", "runtime_wallet"})
+
+        self.restart_node(0, self.extra_args[0])
+        node = self.nodes[0]
+        assert_equal(set(node.listwallets()), {"w1", "w2", "w3"})
+        assert_equal(node.loadwallet("runtime_wallet")["name"], "runtime_wallet")
+        dynamic_wallet = node.get_wallet_rpc("runtime_wallet")
+        assert_equal(dynamic_wallet.validateaddress(address)["ismine"], True)
+        assert_equal(set(node.listwallets()), {"w1", "w2", "w3", "runtime_wallet"})
+
 if __name__ == '__main__':
     MultiWalletTest().main()
