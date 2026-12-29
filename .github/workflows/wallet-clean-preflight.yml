@@ -1,0 +1,169 @@
+name: Wallet clean PR revision preflight
+on:
+  push:
+    branches: [investigate/wallet-encryption-assertion]
+    paths:
+      - '.github/workflows/wallet-clean-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wallet-clean-preflight-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: pinned-regression
+            event: pinned
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/wallet-clean-evidence
+      TARGET_SHA: 5732168b1fb5544076a498f0453dfe01635c0f3b
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 5732168b1fb5544076a498f0453dfe01635c0f3b
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build unit test binary
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
+          test -x src/test/test_raven
+      - name: Execute focused wallet tests independently
+        id: functional
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          printf 'case\texit_code\n' > "$EVIDENCE/focused-results.tsv"
+          failed=0
+          for case in decrypt_test unlock_rejects_invalid_master_key_size unlock_rejects_wrong_master_key; do
+            rc=0
+            timeout --kill-after=10s 120s src/test/test_raven --run_test="wallet_crypto/$case" --log_level=test_suite > "$EVIDENCE/$case.log" 2>&1 || rc=$?
+            cat "$EVIDENCE/$case.log"
+            printf '%s\t%s\n' "$case" "$rc" | tee -a "$EVIDENCE/focused-results.tsv"
+            if [[ "$rc" -ne 0 ]]; then failed=1; fi
+          done
+          exit "$failed"
+      - name: Complete unit suite
+        if: ${{ !cancelled() && steps.functional.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=10s 30m src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/full-unit.log"
+          grep -F 'Running 328 test cases' "$EVIDENCE/full-unit.log"
+          grep -F 'No errors detected' "$EVIDENCE/full-unit.log"
+      - name: Build functional hashing helper
+        id: hash_helper
+        if: ${{ !cancelled() && steps.functional.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Full functional regression
+        if: ${{ !cancelled() && steps.hash_helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          mkdir -p "$RUNNER_TEMP/wallet-full"
+          rc=0
+          timeout --kill-after=30s 90m python3 test/functional/test_runner.py --jobs=2 --quiet --tmpdirprefix="$RUNNER_TEMP/wallet-full" > "$RUNNER_TEMP/full-functional.log" 2>&1 || rc=$?
+          python3 - "$RUNNER_TEMP/full-functional.log" "$EVIDENCE" "$rc" <<'PY'
+          from collections import Counter
+          import json
+          from pathlib import Path
+          import re
+          import sys
+          log = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace"))
+          rows = {}
+          for line in log.splitlines():
+              cols = [part.strip() for part in line.split("|")]
+              if len(cols) != 3 or not re.fullmatch(r"[\w-]+\.py(?:\s+.*)?", cols[0]):
+                  continue
+              m = re.search(r"\b(Passed|Failed|Skipped)$", cols[1])
+              if m:
+                  rows[cols[0]] = m.group(1).lower()
+          counts = Counter(rows.values())
+          summary = {"total": len(rows), "passed": counts["passed"], "failed": counts["failed"],
+                     "skipped": counts["skipped"], "failed_tests": [k for k,v in rows.items() if v == "failed"],
+                     "runner_exit": int(sys.argv[3])}
+          dest = Path(sys.argv[2])
+          (dest / "functional-summary.json").write_text(json.dumps(summary, indent=2))
+          (dest / "functional-results.json").write_text(json.dumps(rows, indent=2))
+          print(json.dumps(summary, sort_keys=True))
+          if summary["runner_exit"] != 0 or summary["passed"] != 95 or summary["total"] != 95:
+              raise SystemExit(1)
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-clean-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/wallet-clean-evidence
+          retention-days: 30
+          if-no-files-found: warn
