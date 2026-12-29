@@ -1,0 +1,153 @@
+name: Wallet encryption isolated baseline
+on:
+  push:
+    branches: [investigate/wallet-encryption-assertion]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wallet-encryption-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master-pinned
+            event: pinned
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: master-legacy
+            event: legacy
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/wallet-baseline-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Repeat wallet encryption with fresh disposable regtest wallets
+        id: functional
+        working-directory: target
+        run: |
+          set -euo pipefail
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          python3 -m compileall -q test/functional >"$RUNNER_TEMP/python-compile.log" 2>&1
+          ulimit -c 0
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile
+          root = pathlib.Path(tempfile.mkdtemp(prefix="wallet-baseline-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = pathlib.Path(os.environ["EVIDENCE"]) / "wallet-results.tsv"
+          failed = False
+          with evidence.open("w", buffering=1) as out:
+              out.write("iteration\tresult\treturncode\n")
+              for i in range(1, 41):
+                  datadir = root / ("iteration-%02d" % i)
+                  log = root / ("iteration-%02d.log" % i)
+                  with log.open("wb") as stream:
+                      try:
+                          proc = subprocess.run(
+                              ["python3", "test/functional/wallet_encryption.py", "--tmpdir=" + str(datadir)],
+                              stdout=stream, stderr=subprocess.STDOUT, timeout=120)
+                          rc = proc.returncode
+                      except subprocess.TimeoutExpired:
+                          rc = 124
+                  result = "PASS" if rc == 0 else "OTHER_FAILURE"
+                  if rc != 0:
+                      failed = True
+                      # Classify only; never publish wallet files, keys, or raw logs.
+                      candidates = [log]
+                      if datadir.exists():
+                          candidates += [p for p in datadir.rglob("*")
+                                         if p.is_file() and (p.name.endswith(".log") or "stderr" in p.parts)]
+                      for p in candidates:
+                          if p.stat().st_size > 16 * 1024 * 1024:
+                              continue
+                          data = p.read_bytes()
+                          if b"Failed to decrypt bip 39 data" in data or (b"crypter.cpp:201" in data and b"Assertion" in data):
+                              result = "BIP39_ASSERTION_OR_DECRYPT_FAILURE"
+                              break
+                  row = "%d\t%s\t%d" % (i, result, rc)
+                  print(row, flush=True)
+                  out.write(row + "\n")
+                  if rc == 124:
+                      break
+          if failed:
+              raise SystemExit(1)
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-baseline-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/wallet-baseline-evidence
+          retention-days: 30
+          if-no-files-found: warn
