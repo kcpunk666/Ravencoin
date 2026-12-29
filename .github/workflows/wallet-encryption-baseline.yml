@@ -1,4 +1,4 @@
-name: Wallet encryption focused regression
+name: Wallet encryption candidate validation
 on:
   push:
     branches: [investigate/wallet-encryption-assertion]
@@ -23,6 +23,8 @@ jobs:
         include:
           - lane: pinned-regression
             event: pinned
+          - lane: legacy-regression
+            event: legacy
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/wallet-focused-evidence
@@ -42,6 +44,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -92,6 +101,109 @@ jobs:
             if [[ "$rc" -ne 0 ]]; then failed=1; fi
           done
           exit "$failed"
+      - name: Complete unit suite
+        if: ${{ !cancelled() && steps.functional.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=10s 30m src/test/test_raven --log_level=test_suite 2>&1 | tee "$EVIDENCE/full-unit.log"
+          grep -F 'Running 328 test cases' "$EVIDENCE/full-unit.log"
+          grep -F 'No errors detected' "$EVIDENCE/full-unit.log"
+      - name: Build functional hashing helper
+        id: hash_helper
+        if: ${{ !cancelled() && steps.functional.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Repeat wallet encryption with fresh disposable regtest wallets
+        id: wallet_stress
+        if: ${{ !cancelled() && steps.functional.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          python3 -m compileall -q test/functional >"$RUNNER_TEMP/python-compile.log" 2>&1
+          ulimit -c 0
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile
+          root = pathlib.Path(tempfile.mkdtemp(prefix="wallet-baseline-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = pathlib.Path(os.environ["EVIDENCE"]) / "wallet-results.tsv"
+          failed = False
+          with evidence.open("w", buffering=1) as out:
+              out.write("iteration\tresult\treturncode\n")
+              for i in range(1, 41):
+                  datadir = root / ("iteration-%02d" % i)
+                  log = root / ("iteration-%02d.log" % i)
+                  with log.open("wb") as stream:
+                      try:
+                          proc = subprocess.run(
+                              ["python3", "test/functional/wallet_encryption.py", "--tmpdir=" + str(datadir)],
+                              stdout=stream, stderr=subprocess.STDOUT, timeout=120)
+                          rc = proc.returncode
+                      except subprocess.TimeoutExpired:
+                          rc = 124
+                  result = "PASS" if rc == 0 else "OTHER_FAILURE"
+                  if rc != 0:
+                      failed = True
+                      # Classify only; never publish wallet files, keys, or raw logs.
+                      candidates = [log]
+                      if datadir.exists():
+                          candidates += [p for p in datadir.rglob("*")
+                                         if p.is_file() and (p.name.endswith(".log") or "stderr" in p.parts)]
+                      for p in candidates:
+                          if p.stat().st_size > 16 * 1024 * 1024:
+                              continue
+                          data = p.read_bytes()
+                          if b"Failed to decrypt bip 39 data" in data or (b"wallet/crypter.cpp:" in data and b"CCryptoKeyStore::Unlock" in data and b"Assertion" in data):
+                              result = "BIP39_ASSERTION_OR_DECRYPT_FAILURE"
+                              break
+                  row = "%d\t%s\t%d" % (i, result, rc)
+                  print(row, flush=True)
+                  out.write(row + "\n")
+                  if rc == 124:
+                      break
+          if failed:
+              raise SystemExit(1)
+          PY
+      - name: Full functional regression
+        if: ${{ !cancelled() && steps.hash_helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          mkdir -p "$RUNNER_TEMP/wallet-full"
+          rc=0
+          timeout --kill-after=30s 90m python3 test/functional/test_runner.py --jobs=2 --quiet --tmpdirprefix="$RUNNER_TEMP/wallet-full" > "$RUNNER_TEMP/full-functional.log" 2>&1 || rc=$?
+          python3 - "$RUNNER_TEMP/full-functional.log" "$EVIDENCE" "$rc" <<'PY'
+          from collections import Counter
+          import json
+          from pathlib import Path
+          import re
+          import sys
+          log = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace"))
+          rows = {}
+          for line in log.splitlines():
+              cols = [part.strip() for part in line.split("|")]
+              if len(cols) != 3 or not re.fullmatch(r"[\w-]+\.py(?:\s+.*)?", cols[0]):
+                  continue
+              m = re.search(r"\b(Passed|Failed|Skipped)$", cols[1])
+              if m:
+                  rows[cols[0]] = m.group(1).lower()
+          counts = Counter(rows.values())
+          summary = {"total": len(rows), "passed": counts["passed"], "failed": counts["failed"],
+                     "skipped": counts["skipped"], "failed_tests": [k for k,v in rows.items() if v == "failed"],
+                     "runner_exit": int(sys.argv[3])}
+          dest = Path(sys.argv[2])
+          (dest / "functional-summary.json").write_text(json.dumps(summary, indent=2))
+          (dest / "functional-results.json").write_text(json.dumps(rows, indent=2))
+          print(json.dumps(summary, sort_keys=True))
+          if summary["runner_exit"] != 0 or summary["passed"] != 95 or summary["total"] != 95:
+              raise SystemExit(1)
+          PY
       - name: Verify exact source unchanged
         if: ${{ always() && steps.build.outcome == 'success' }}
         working-directory: target
