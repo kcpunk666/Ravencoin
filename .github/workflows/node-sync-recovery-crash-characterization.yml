@@ -1,0 +1,152 @@
+name: Node sync recovery abrupt interruption characterization
+on:
+  push:
+    branches: [investigate/node-sync-recovery]
+    paths:
+      - '.github/workflows/node-sync-recovery-crash-characterization.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: node-sync-recovery-crash-characterization-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: candidate
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: d353643150df90b208ec5b6d7c5e88df0140f7c6
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/sync-recovery-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 26f69d1efedda641fc42dcd04a2e216b933450a5
+          persist-credentials: false
+          path: probe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Build instrumented regtest-only characterization binary
+        id: instrument
+        working-directory: target
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/init.cpp')
+          s = p.read_text()
+          header = '#include <memory>'
+          anchor = '                    prestricteddb = new CRestrictedDB(nBlockTreeDBCache, false, true);'
+          assert s.count(header) == 1
+          assert s.count(anchor) == 1
+          s = s.replace(header, header + '\n#include <cstdlib>')
+          s = s.replace(anchor, anchor + '''
+                    // TEST-ONLY fault injection; never part of the candidate.
+                    if (chainparams.NetworkIDString() == "regtest" && std::getenv("RVN_TEST_EXIT_AFTER_ASSET_RESET")) {
+                        LogPrintf("TEST_ONLY_EXIT_AFTER_ASSET_RESET\\n");
+                        std::_Exit(86);
+                    }
+          ''')
+          p.write_text(s)
+          PY
+          test "$(git diff --name-only HEAD)" = src/init.cpp
+          git diff -- src/init.cpp | tee "$EVIDENCE/instrumentation.diff"
+          make -C src -j"$JOBS" ravend 2>&1 | tee "$EVIDENCE/instrumented-build.log"
+          sha256sum src/ravend | tee "$EVIDENCE/instrumented-binary.sha256"
+      - name: Characterize abrupt interruption on fresh regtest wallets
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          cp ../probe/test/functional/sync_recovery_crash_probe.py test/functional/
+          python3 -m py_compile test/functional/sync_recovery_crash_probe.py
+          sha256sum test/functional/sync_recovery_crash_probe.py | tee "$EVIDENCE/probe-sha256.log"
+          root="$(mktemp -d "$RUNNER_TEMP/sync-crash.XXXXXX")"
+          set +e
+          timeout --kill-after=30s 8m python3 test/functional/sync_recovery_crash_probe.py --edge=abrupt --tmpdir="$root/abrupt" 2>&1 | tee "$EVIDENCE/abrupt.log"
+          rc="$PIPESTATUS"
+          set -e
+          echo "CRASH_CHARACTERIZATION_EXIT=$rc" | tee "$EVIDENCE/results.log"
+          grep -E 'CRASH_(INJECTION|OBSERVATION|SNAPSHOT)' "$EVIDENCE/abrupt.log" | tee -a "$EVIDENCE/results.log" || true
+          test "$rc" -eq 0
+          grep -q 'CRASH_OBSERVATION outcome=' "$EVIDENCE/abrupt.log"
+      - name: Restore pristine tracked candidate source
+        if: always()
+        working-directory: target
+        run: |
+          git restore --source=HEAD -- src/init.cpp
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-recovery-crash-characterization-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/sync-recovery-evidence
+          retention-days: 30
+          if-no-files-found: warn
