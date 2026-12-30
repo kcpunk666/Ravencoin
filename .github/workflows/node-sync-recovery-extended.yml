@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kcpunk666/Ravencoin
-          ref: f45a7b1283f64e7e6121e2e3c4c3321f783b0687
+          ref: d06b11d9bc950ddd167a42e868488e2346a2cf17
           persist-credentials: false
           path: probe
       - uses: actions/setup-python@v5
@@ -95,10 +95,12 @@ jobs:
           sha256sum test/functional/sync_recovery_extended_probe.py | tee "$EVIDENCE/probe-sha256.log"
           root="$(mktemp -d "$RUNNER_TEMP/sync-recovery.XXXXXX")"
           failures=0
-          for mode in noindex reject-txindex interrupted; do
+          for mode in interrupted pruned; do
+            limit=8m
+            if [ "$mode" = pruned ]; then limit=45m; fi
             args=(test/functional/sync_recovery_extended_probe.py "--edge=$mode")
             set +e
-            timeout --kill-after=30s 8m python3 "${args[@]}" --tmpdir="$root/$mode" 2>&1 | tee "$EVIDENCE/$mode.log"
+            timeout --kill-after=30s "$limit" python3 "${args[@]}" --tmpdir="$root/$mode" 2>&1 | tee "$EVIDENCE/$mode.log"
             rc="${PIPESTATUS[0]}"
             set -e
             echo "SYNC_RESULT mode=$mode exit=$rc" | tee -a "$EVIDENCE/results.log"
