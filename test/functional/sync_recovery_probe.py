@@ -6,6 +6,8 @@ from test_framework.test_framework import RavenTestFramework
 from test_framework.util import assert_equal, p2p_port, wait_until
 
 ASSET = "SYNC_RECOVERY"
+TAG = "#SYNC_TEST"
+RESTRICTED = "$" + ASSET
 
 class SyncRecoveryProbe(RavenTestFramework):
     def set_test_params(self):
@@ -45,6 +47,10 @@ class SyncRecoveryProbe(RavenTestFramework):
             "assetdata": node.getassetdata(ASSET),
             "asset_balances": node.listaddressesbyasset(ASSET),
             "owner_balances": node.listaddressesbyasset(ASSET + "!"),
+            "restricted_data": node.getassetdata(RESTRICTED),
+            "restricted_balances": node.listaddressesbyasset(RESTRICTED),
+            "verifier": node.getverifierstring(RESTRICTED),
+            "tagged_addresses": sorted(node.listaddressesfortag(TAG)),
         }
 
     def verify(self, label, destination, supply, received, expected=None):
@@ -61,6 +67,10 @@ class SyncRecoveryProbe(RavenTestFramework):
         assert_equal(sum(current["asset_balances"].values()), supply)
         assert_equal(sum(current["owner_balances"].values()), 1)
         assert_equal(current["asset_balances"][destination], received)
+        assert_equal(current["restricted_data"]["amount"], 50)
+        assert_equal(sum(current["restricted_balances"].values()), 50)
+        assert_equal(current["verifier"], TAG[1:])
+        assert_equal(current["tagged_addresses"], sorted([self.issuer, self.transient] if label == "initial" else [self.issuer]))
         assert_equal(observed, current)
         assert_equal(follower.listmyassets(ASSET)[ASSET], received)
         self.log.info("SYNC_CHECK phase=%s PASS", label)
@@ -70,13 +80,23 @@ class SyncRecoveryProbe(RavenTestFramework):
         source, follower = self.nodes
         assert_equal(source.getblockcount(), 0, follower.getblockcount())
         destination = follower.getnewaddress()
-        issuer = source.getnewaddress()
+        issuer = self.issuer = source.getnewaddress()
+        self.transient = source.getnewaddress()
         source.generate(432)
         assert_equal(source.getblockchaininfo()["bip9_softforks"]["assets"]["status"], "active")
         source.issue(asset_name=ASSET, qty=1000, to_address=issuer)
         source.generate(1)
         source.transfer(asset_name=ASSET, qty=100, to_address=destination)
-        source.generate(67)
+        source.generate(1)
+        source.issuequalifierasset(TAG)
+        source.generate(1)
+        source.addtagtoaddress(TAG, issuer)
+        source.generate(1)
+        source.addtagtoaddress(TAG, self.transient)
+        source.generate(1)
+        source.issuerestrictedasset(RESTRICTED, 50, TAG, issuer)
+        source.generate(1)
+        source.generate(500 - source.getblockcount())
         assert_equal(source.getblockcount(), 500)
         self.catchup("initial")
         self.verify("initial", destination, 1000, 100)
@@ -87,7 +107,10 @@ class SyncRecoveryProbe(RavenTestFramework):
         source.reissue(asset_name=ASSET, qty=250, to_address=issuer)
         source.generate(1)
         source.transfer(asset_name=ASSET, qty=125, to_address=destination)
-        source.generate(99)
+        source.generate(1)
+        source.removetagfromaddress(TAG, self.transient)
+        source.generate(1)
+        source.generate(600 - source.getblockcount())
         assert_equal(source.getblockcount(), 600)
         assert_equal(follower.getblockcount(), 500)
         start = time.monotonic()
