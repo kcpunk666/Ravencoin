@@ -5,9 +5,9 @@ No timing pass/fail threshold: runner load and cache state vary.
 Only a small number of sequential, ordinary RPC calls are made.
 """
 from time import perf_counter
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from test_framework.test_framework import RavenTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, connect_nodes_bi
 from test_framework.authproxy import JSONRPCException
 
 
@@ -89,6 +89,54 @@ class RawTransactionLatency(RavenTestFramework):
         missing = "12" * 32
         self.lookup(indexed, "absent", missing, False, False)
         self.lookup(plain, "absent", missing, False, False)
+        # Exercise a partially spent transaction on both sides of a clean
+        # restart, so the fallback must also work from persisted chainstate.
+        child_coin = plain.gettxout(child_txid, 0)
+        assert_equal(child_coin is not None, True)
+        count = 16
+        value = ((child_coin["value"] - Decimal("0.01")) / count).quantize(
+            Decimal("0.00000001"), rounding=ROUND_DOWN)
+        outputs = {plain.getnewaddress(): value for _ in range(count)}
+        assert_equal(len(outputs), count)
+        fanout = plain.createrawtransaction([{"txid": child_txid, "vout": 0}], outputs)
+        signed_fanout = plain.signrawtransaction(fanout)
+        assert_equal(signed_fanout["complete"], True)
+        fanout_txid = plain.sendrawtransaction(signed_fanout["hex"])
+        plain.generate(1)
+        self.sync_all()
+        assert_equal(len(indexed.getrawtransaction(fanout_txid, True)["vout"]), count)
+        consolidate = plain.createrawtransaction(
+            [{"txid": fanout_txid, "vout": n} for n in range(count - 1)],
+            {plain.getnewaddress(): value * (count - 1) - Decimal("0.01")})
+        signed_consolidate = plain.signrawtransaction(consolidate)
+        assert_equal(signed_consolidate["complete"], True)
+        plain.sendrawtransaction(signed_consolidate["hex"])
+        plain.generate(1)
+        self.sync_all()
+
+        def check_partial(label):
+            for node in (plain, indexed):
+                for n in range(count - 1):
+                    assert_equal(node.gettxout(fanout_txid, n), None)
+                assert_equal(node.gettxout(fanout_txid, count - 1)["value"], value)
+            for verbose in (False, True):
+                a = self.lookup(plain, label, fanout_txid, verbose, True, 3)
+                b = self.lookup(indexed, label, fanout_txid, verbose, True, 3)
+                assert_equal(a, b)
+
+        check_partial("partially_spent")
+        tip = plain.getbestblockhash()
+        self.stop_nodes()
+        self.start_nodes()
+        connect_nodes_bi(self.nodes, 0, 1)
+        self.sync_all()
+        assert_equal(plain.getbestblockhash(), tip)
+        assert_equal(indexed.getbestblockhash(), tip)
+        check_partial("restarted_partially_spent")
+        self.lookup(indexed, "restarted_fully_spent", txid, False, True)
+        self.lookup(plain, "restarted_fully_spent", txid, False, False)
+        self.lookup(indexed, "restarted_absent", missing, False, False)
+        self.lookup(plain, "restarted_absent", missing, False, False)
         self.log.info("LOOKUP_DIAGNOSTICS_COMPLETE")
 
 
