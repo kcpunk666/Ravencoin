@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 from test_framework.test_framework import RavenTestFramework
-from test_framework.util import assert_equal, p2p_port, wait_until
+from test_framework.util import assert_equal, assert_raises_rpc_error, mine_large_block, p2p_port, wait_until
 
 ASSET = "SYNC_RECOVERY"
 TAG = "#SYNC_TEST"
@@ -18,12 +18,16 @@ class SyncRecoveryExtendedProbe(RavenTestFramework):
         self.extra_args = [["-assetindex=1", "-txindex=0", "-connect=0", "-listen=1", "-shrinkdebugfile=0"] for _ in range(2)]
 
     def add_options(self, parser):
-        parser.add_option("--edge", choices=["noindex", "reject-txindex", "interrupted"], default="noindex")
+        parser.add_option("--edge", choices=["noindex", "reject-txindex", "interrupted", "pruned"], default="noindex")
 
     def setup_network(self):
         if self.options.edge == "noindex":
             for args in self.extra_args:
                 args[0] = "-assetindex=0"
+        if self.options.edge == "pruned":
+            self.extra_args[0] += ["-prune=1", "-blockmaxsize=999000", "-checkblocks=5",
+                                  "-limitdescendantcount=100", "-limitdescendantsize=5000",
+                                  "-limitancestorcount=100", "-limitancestorsize=5000"]
         self.setup_nodes()
 
     def catchup(self, label):
@@ -91,7 +95,7 @@ class SyncRecoveryExtendedProbe(RavenTestFramework):
     def interrupted_replay(self, expected):
         follower = self.nodes[1]
         self.stop_node(1)
-        log_path = Path(follower.datadir) / follower.chain / "debug.log"
+        log_path = Path(follower.datadir) / "regtest" / "debug.log"
         offset = log_path.stat().st_size
         follower.start(extra_args=self.extra_args[1] + ["-reindex-chainstate", "-stopatheight=480", "-checkblockindex=1"])
         # This shutdown can occur before AppInitMain returns, in which case
@@ -111,7 +115,68 @@ class SyncRecoveryExtendedProbe(RavenTestFramework):
         self.log.info("SYNC_INTERRUPTION exit=%d last_replayed_height=%d target=%d", rc, max(heights), expected["height"])
         self.start_node(1)  # Deliberately no reindex flag: resume from persisted state.
 
+    def pruned_guard(self):
+        node = self.nodes[0]
+        blocks = Path(node.datadir) / "regtest" / "blocks"
+        self.issuer = node.getnewaddress()
+        self.transient = node.getnewaddress()
+        node.generate(432)
+        node.issue(asset_name=ASSET, qty=1000, to_address=self.issuer)
+        node.generate(1)
+        node.reissue(asset_name=ASSET, qty=250, to_address=self.issuer)
+        node.generate(1)
+        node.issuequalifierasset(TAG)
+        node.generate(1)
+        node.addtagtoaddress(TAG, self.issuer)
+        node.generate(1)
+        node.addtagtoaddress(TAG, self.transient)
+        node.generate(1)
+        node.issuerestrictedasset(RESTRICTED, 50, TAG, self.issuer)
+        node.generate(1)
+        node.removetagfromaddress(TAG, self.transient)
+        node.generate(1)
+        issuance_height = 433
+        issuance_hash = node.getblockhash(issuance_height)
+        # Use the upstream large-block helper and actual standard-size files.
+        # No test-only block-size constants, synthetic prune flag or source modifications.
+        utxos = []
+        for count in range(180):
+            if (blocks / "blk00001.dat").exists():
+                break
+            mine_large_block(node, utxos)
+            if (count + 1) % 20 == 0:
+                self.log.info("SYNC_PRUNE large_blocks=%d height=%d", count + 1, node.getblockcount())
+        assert (blocks / "blk00001.dat").exists(), "Did not roll over the first block file"
+        assert (blocks / "blk00000.dat").exists(), "File already pruned unexpectedly"
+        node.generate(1100 - node.getblockcount())
+        expected = self.snapshot(node)
+        assert_equal(expected["assetdata"]["amount"], 1250)
+        assert_equal(expected["restricted_data"]["amount"], 50)
+        assert_equal(expected["issuer_tag"], True)
+        assert_equal(expected["transient_tag"], False)
+        wallet = node.listmyassets(ASSET)
+        assert_equal(wallet[ASSET], 1250)
+        node.pruneblockchain(800)
+        wait_until(lambda: not (blocks / "blk00000.dat").exists(), timeout=30,
+                   err_msg="Actual first block file removal")
+        info = node.getblockchaininfo()
+        assert info["pruned"] and info["pruneheight"] > issuance_height, info
+        assert_raises_rpc_error(-1, "Block not available (pruned data)", node.getblock, issuance_hash)
+        assert_equal(self.snapshot(node), expected)
+        self.log.info("SYNC_PRUNE actual_file_removed=true pruneheight=%d tip=%d", info["pruneheight"], info["blocks"])
+        self.stop_node(0)
+        self.assert_start_raises_init_error(0, extra_args=self.extra_args[0] + ["-reindex-chainstate"],
+            expected_msg="Chainstate reindex requires all block data. Please use -reindex to redownload pruned blocks.")
+        self.start_node(0)
+        assert_equal(self.snapshot(node), expected)
+        assert_equal(node.listmyassets(ASSET), wallet)
+        assert_raises_rpc_error(-1, "Block not available (pruned data)", node.getblock, issuance_hash)
+        self.log.info("SYNC_CHECK edge=pruned phase=rejected_recovery_restart PASS")
+
     def run_test(self):
+        if self.options.edge == "pruned":
+            self.pruned_guard()
+            return
         source, follower = self.nodes
         assert_equal(source.getblockcount(), 0, follower.getblockcount())
         destination = follower.getnewaddress()
