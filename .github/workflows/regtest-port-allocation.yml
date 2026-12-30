@@ -1,0 +1,247 @@
+name: Regtest port allocation isolation
+on:
+  push:
+    branches: [investigate/regtest-port-allocation]
+    paths:
+      - '.github/workflows/regtest-port-allocation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: regtest-port-allocation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master-pinned
+            event: pinned
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/port-allocation-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Compare actual allocator and seeded non-overlapping port slots
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli" PYTHONPATH="$PWD/test/functional"
+          python3 - <<'PY'
+          import collections, json, os, re, subprocess, tempfile
+          from pathlib import Path
+          root = Path(tempfile.mkdtemp(prefix="port-allocation-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = Path(os.environ["EVIDENCE"])
+          source = Path("test/functional/test_framework/util.py")
+          original = source.read_text()
+          start = original.index("def p2p_port(n):")
+          end = original.index("def rpc_url(", start)
+          assert "find_free_port()[0]" in original[start:end]
+          alternative = """def p2p_port(n):
+              assert 0 <= n < MAX_NODES
+              assert PortSeed.n is not None
+              return PORT_MIN + MAX_NODES * (PortSeed.n % (PORT_RANGE // MAX_NODES)) + n
+
+
+          def rpc_port(n):
+              return p2p_port(n) + PORT_RANGE
+
+
+          """
+          # De-indent the embedded function bodies by the workflow shell's Python
+          # indentation only; the replacement is exactly this portion of util.py.
+          import textwrap
+          alternative = "def p2p_port(n):\n" + textwrap.dedent(alternative.split("\n",1)[1])
+          candidate = original[:start] + alternative + original[end:]
+          compile(candidate, str(source), "exec")
+          allocator_probe = """
+          import collections, json, multiprocessing, socket
+          from test_framework import util
+          def allocate(seed):
+              util.PortSeed.n = seed
+              util.p2p_ports[:] = [-1] * util.MAX_NODES
+              util.rpc_ports[:] = [-1] * util.MAX_NODES
+              ports = [p for n in range(util.MAX_NODES) for p in (util.p2p_port(n), util.rpc_port(n))]
+              assert all(isinstance(p,int) and 0 < p <= 65535 for p in ports)
+              assert ports == [p for n in range(util.MAX_NODES) for p in (util.p2p_port(n), util.rpc_port(n))]
+              return ports
+          if __name__ == "__main__":
+              groups = []
+              with multiprocessing.get_context("fork").Pool(4) as pool:
+                  for i in range(300):
+                      allocations = pool.map(allocate, range(4))
+                      ports = [p for a in allocations for p in a]
+                      duplicate_count = len(ports)-len(set(ports))
+                      intra_count = sum(len(a)-len(set(a)) for a in allocations)
+                      sockets = []
+                      errors = collections.Counter()
+                      try:
+                          for port in ports:
+                              s = socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                              try:
+                                  s.bind(("0.0.0.0",port))
+                                  sockets.append(s)
+                              except OSError as exc:
+                                  errors[str(exc.errno)] += 1
+                                  s.close()
+                      finally:
+                          for s in sockets:
+                              s.close()
+                      groups.append({"group": i + 1, "duplicates": duplicate_count,
+                                     "within_worker_duplicates": intra_count, "bind_errors": dict(errors)})
+              print(json.dumps(groups))
+          """
+          allocator_probe = textwrap.dedent(allocator_probe)
+          allocator_script = root / "allocation_probe.py"
+          allocator_script.write_text(allocator_probe)
+          compile(allocator_probe, str(allocator_script), "exec")
+          tests = ["wallet_bip44.py", "wallet_encryption.py"]
+          records = []
+          allocations = {}
+          ephemeral = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().strip()
+          print("Runner ephemeral port range", ephemeral)
+          (evidence/"ephemeral-range.txt").write_text(ephemeral+"\n")
+          def activate(variant):
+              source.write_text(original if variant == "control" else candidate)
+              subprocess.run(["python3","-m","compileall","-q","-f", str(source)],check=True,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          try:
+              for variant in ("control","seeded"):
+                  activate(variant)
+                  result = subprocess.run(["python3",str(allocator_script)],check=True,timeout=180,
+                                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+                  groups = json.loads(result.stdout)
+                  assert len(groups)==300
+                  allocations[variant] = {
+                      "groups": len(groups), "ports_per_group": 64,
+                      "duplicate_groups": sum(g["duplicates"]>0 for g in groups),
+                      "duplicate_assignments": sum(g["duplicates"] for g in groups),
+                      "within_worker_duplicates": sum(g["within_worker_duplicates"] for g in groups),
+                      "bind_error_groups":sum(bool(g["bind_errors"]) for g in groups),
+                      "bind_errors":sum(sum(g["bind_errors"].values()) for g in groups)}
+                  print("ALLOCATOR SUMMARY",variant,json.dumps(allocations[variant],sort_keys=True))
+                  (evidence / (variant+"-allocation-groups.json")).write_text(json.dumps(groups,indent=2))
+                  (evidence / "allocator-summary.json").write_text(json.dumps(allocations,indent=2))
+              for i in range(1,21):
+                  order = ["control","seeded"] if i%2 else ["seeded","control"]
+                  for variant in order:
+                      activate(variant)
+                      directory = root / ("%02d-%s" % (i,variant))
+                      directory.mkdir()
+                      log = directory / "runner.log"
+                      with log.open("wb") as stream:
+                          proc = subprocess.run(["timeout","--kill-after=30s","8m","python3",
+                              "test/functional/test_runner.py","--jobs=2","--quiet","--combinedlogslen=400",
+                              "--tmpdirprefix="+str(directory)]+tests,stdout=stream,stderr=subprocess.STDOUT)
+                      output = re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",log.read_text(errors="replace"))
+                      rows = {}
+                      for line in output.splitlines():
+                          cols = [part.strip() for part in line.split("|")]
+                          if len(cols)==3 and cols[0] in tests:
+                              match = re.search(r"\b(Passed|Failed|Skipped)$",cols[1])
+                              if match:
+                                  rows[cols[0]]=match.group(1).lower()
+                      record = {"pair":i,"variant":variant,"runner_exit":proc.returncode,
+                                "tests":{t:rows.get(t,"missing") for t in tests},
+                                "flags":{"p2p_bind": "Unable to bind to" in output or "Failed to listen on any port" in output,
+                                         "http_bind": "Unable to start HTTP server" in output or bool(re.search(r"Binding RPC on address[^\n]*failed",output,re.I)),
+                                         "address_in_use":"Address already in use" in output,
+                                         "rpc_disconnect":"RemoteDisconnected" in output,
+                                         "assertion":"Assertion" in output}}
+                      records.append(record)
+                      print("WALLET PORT TRIAL",json.dumps(record,sort_keys=True),flush=True)
+                      (evidence/"wallet-trials.json").write_text(json.dumps(records,indent=2))
+                      if proc.returncode in (124,137) or "missing" in record["tests"].values():
+                          raise SystemExit("Incomplete wallet test run; abort remaining trials")
+          finally:
+              source.write_text(original)
+          summary = {}
+          for variant in ("control","seeded"):
+              chosen = [r for r in records if r["variant"]==variant]
+              summary[variant] = {t:dict(collections.Counter(r["tests"][t] for r in chosen)) for t in tests}
+          print("WALLET PORT SUMMARY",json.dumps(summary,sort_keys=True))
+          (evidence/"wallet-summary.json").write_text(json.dumps(summary,indent=2))
+          if len(records)!=40 or allocations["seeded"]["duplicate_assignments"] or allocations["seeded"]["bind_errors"]:
+              raise SystemExit("Incomplete trials or seeded port allocation errors")
+          if any(r["variant"]=="seeded" and (r["runner_exit"]!=0 or any(v!="passed" for v in r["tests"].values())) for r in records):
+              raise SystemExit("Seeded wallet suite failure; inspect evidence")
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain only summarized test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-allocation-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/port-allocation-evidence
+          retention-days: 30
+          if-no-files-found: warn
