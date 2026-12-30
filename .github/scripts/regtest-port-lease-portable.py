@@ -83,7 +83,13 @@ def main():
             children = [launch("--worker") for _ in range(8)]
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 tasks = [pool.submit(read,p) for p in children]
-                allocations = [task.result(timeout=30) for task in tasks]
+                try:
+                    allocations = [task.result(timeout=30) for task in tasks]
+                except Exception:
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                    raise
             ports = [port for allocation in allocations for port in allocation]
             assert len(ports)==128
             for p in ports:
