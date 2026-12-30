@@ -1,0 +1,201 @@
+name: Regtest port lease full regression A-B
+on:
+  push:
+    branches: [investigate/regtest-port-allocation]
+    paths:
+      - '.github/workflows/regtest-port-lease-full-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: regtest-port-lease-full-regression-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: legacy
+            event: legacy
+            repo: kcpunk666/Ravencoin
+            revision: 81ce76eb33627350c8d5d798587a1730bb6f5772
+          - lane: pinned
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: 81ce76eb33627350c8d5d798587a1730bb6f5772
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/port-lease-full-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Build and run unit tests
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          make -C src -j"$JOBS" test/test_raven >"$RUNNER_TEMP/unit-build.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/unit-build.log"; exit 1; }
+          test -x src/test/test_raven
+          rc=0
+          timeout --kill-after=30s 30m src/test/test_raven --log_level=message >"$RUNNER_TEMP/unit.log" 2>&1 || rc="$?"
+          grep -E 'Running [0-9]+ test cases|No errors detected|failure(s)? detected' "$RUNNER_TEMP/unit.log" | tee "$EVIDENCE/unit-summary.log" || true
+          echo "UNIT EXIT $rc" | tee -a "$EVIDENCE/unit-summary.log"
+          test "$rc" -eq 0
+      - name: Complete functional suite for control and candidate
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          python3 -m compileall -q test/functional >"$RUNNER_TEMP/python-compile.log" 2>&1
+          python3 - <<'PY'
+          import json, os, re, subprocess, tempfile, time
+          from collections import Counter
+          from pathlib import Path
+          root = Path(tempfile.mkdtemp(prefix="port-lease-full-ab-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = Path(os.environ["EVIDENCE"])
+          source = Path("test/functional/test_framework/util.py")
+          module = Path("test/functional/test_framework/port_allocator.py")
+          module_bytes = module.read_bytes()
+          base = "6d48ae0175b10283248146ae3080e2ba70966739"
+          assert subprocess.check_output(["git","rev-parse","HEAD^^"], text=True).strip() == base
+          candidate = source.read_bytes()
+          control = subprocess.check_output(["git","show",base+":"+str(source)])
+          changed = subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines()
+          assert set(changed) == {str(source),str(module)}, changed
+          assert b"from .port_allocator import leased_port" in candidate
+          records = {}
+          order = ["control", "candidate"] if os.environ["EVENT_VARIANT"] == "legacy" else ["candidate", "control"]
+          try:
+              for variant in order:
+                  source.write_bytes(control if variant == "control" else candidate)
+                  if variant == "control":
+                      module.unlink()
+                  else:
+                      module.write_bytes(module_bytes)
+                  subprocess.run(["python3","-m","compileall","-q","-f",str(source)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  directory = root / variant
+                  directory.mkdir()
+                  start = time.monotonic()
+                  log = directory / "runner.log"
+                  with log.open("wb") as stream:
+                      try:
+                          proc = subprocess.run(
+                              ["timeout","--kill-after=30s","65m","python3","test/functional/test_runner.py",
+                               "--jobs=2","--quiet","--combinedlogslen=500","--tmpdirprefix="+str(directory)],
+                               stdout=stream,stderr=subprocess.STDOUT)
+                          rc = proc.returncode
+                      except Exception:
+                          raise
+                  content = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", log.read_text(errors="replace"))
+                  rows = []
+                  for line in content.splitlines():
+                      cols = [x.strip() for x in line.split("|")]
+                      if len(cols) != 3 or not re.match(r"^[\w-]+\.py(?:\s|$)", cols[0]):
+                          continue
+                      status = re.search(r"\b(Passed|Failed|Skipped)$", cols[1])
+                      if status:
+                          rows.append({"test":cols[0],"status":status.group(1).lower(),"duration":cols[2]})
+                  counts = dict(Counter(r["status"] for r in rows))
+                  record = {"variant":variant,"runner_exit":rc,"elapsed_seconds":round(time.monotonic()-start,2),
+                            "total":len(rows),"counts":counts,
+                            "failed_tests":[r["test"] for r in rows if r["status"]=="failed"],
+                            "skipped_tests":[r["test"] for r in rows if r["status"]=="skipped"],
+                            "wallets":[r for r in rows if r["test"] in ("wallet_bip44.py","wallet_encryption.py")],
+                            "flags":{"ping_timeout":"Sync with Ping" in content and "AssertionError" in content,
+                                     "ping_rejected":bool(re.search(r"ProcessMessages\(ping, \d+ bytes\) FAILED",content)),
+                                     "getdata_rejected":bool(re.search(r"ProcessMessages\(getdata, \d+ bytes\) FAILED",content)),
+                                     "rpc_disconnect":"RemoteDisconnected" in content,
+                                     "bind_failure":"Address already in use" in content or "Unable to bind to" in content or "Unable to start HTTP server" in content}}
+                  records[variant] = record
+                  print("FULL REGRESSION SUMMARY",json.dumps(record,sort_keys=True),flush=True)
+                  (evidence / (variant+"-test-results.json")).write_text(json.dumps(rows,indent=2))
+                  (evidence / "full-summary.json").write_text(json.dumps(records,indent=2))
+                  if rc in (124,137):
+                      raise SystemExit("Functional runner timed out; stopping to prevent contamination")
+          finally:
+              source.write_bytes(candidate)
+              module.write_bytes(module_bytes)
+          if any(r["total"]!=95 or r["counts"].get("skipped",0) for r in records.values()):
+              raise SystemExit("Expected 95 completed tests in each suite")
+          if any(len(r["wallets"])!=2 for r in records.values()):
+              raise SystemExit("Missing target test")
+          if records["candidate"]["runner_exit"]!=0 or records["candidate"]["counts"].get("passed",0)!=95:
+              raise SystemExit("Candidate full functional suite had failures; inspect evidence")
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain only summarized test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-lease-full-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/port-lease-full-evidence
+          retention-days: 30
+          if-no-files-found: warn
