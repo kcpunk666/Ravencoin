@@ -65,11 +65,26 @@ class RawTransactionLatency(RavenTestFramework):
             a = self.lookup(plain, "confirmed_unspent", txid, verbose, True, 3)
             b = self.lookup(indexed, "confirmed_unspent", txid, verbose, True, 3)
             assert_equal(a, b)
-        # The selected coinbase has one output. Confirm it is fully spent.
-        parent = indexed.getrawtransaction(spent_txid, True)
+        # Spend the ordinary transaction we created above, not the coinbase.
+        # Coinbase may contain an additional commitment output.
+        parent = indexed.getrawtransaction(txid, True)
         assert_equal(len(parent["vout"]), 1)
-        self.lookup(indexed, "confirmed_fully_spent", spent_txid, False, True)
-        self.lookup(plain, "confirmed_fully_spent", spent_txid, False, False)
+        output = plain.gettxout(txid, 0)
+        assert_equal(output is not None, True)
+        child = plain.createrawtransaction(
+            [{"txid": txid, "vout": 0}],
+            {plain.getnewaddress(): output["value"] - Decimal("0.01")})
+        signed_child = plain.signrawtransaction(child)
+        assert_equal(signed_child["complete"], True)
+        child_txid = plain.sendrawtransaction(signed_child["hex"])
+        plain.generate(1)
+        self.sync_all()
+        assert_equal(plain.getbestblockhash(), indexed.getbestblockhash())
+        assert_equal(plain.gettxout(txid, 0), None)
+        assert_equal(indexed.gettxout(txid, 0), None)
+        assert_equal(indexed.getrawtransaction(child_txid, True)["confirmations"], 1)
+        self.lookup(indexed, "confirmed_fully_spent", txid, False, True)
+        self.lookup(plain, "confirmed_fully_spent", txid, False, False)
         # Use one deterministic absent hash, never an external/mainnet txid.
         missing = "12" * 32
         self.lookup(indexed, "absent", missing, False, False)
