@@ -1,0 +1,43 @@
+name: Regtest portable port lease validation
+on:
+  push:
+    branches: [investigate/regtest-port-allocation]
+    paths:
+      - '.github/workflows/regtest-port-lease-portable.yml'
+      - '.github/scripts/regtest-port-lease-portable.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 81ce76eb33627350c8d5d798587a1730bb6f5772
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: diagnostics
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test actual candidate allocator with independent processes
+        env:
+          PYTHONPATH: ${{ github.workspace }}/target/test/functional
+        run: python diagnostics/.github/scripts/regtest-port-lease-portable.py
+      - name: Verify source unchanged
+        if: always()
+        working-directory: target
+        run: git diff --exit-code HEAD
