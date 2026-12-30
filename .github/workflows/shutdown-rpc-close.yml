@@ -1,0 +1,193 @@
+name: Shutdown RPC connection lifetime crossover
+on:
+  push:
+    branches: [investigate/shutdown-rpc-disconnect]
+    paths:
+      - '.github/workflows/shutdown-rpc-close.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shutdown-rpc-close-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: candidate-legacy
+            event: legacy
+            repo: kcpunk666/Ravencoin
+            revision: 53af3a16e441ea186efe20f276aff12878bde07d
+          - lane: candidate-pinned
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: 53af3a16e441ea186efe20f276aff12878bde07d
+    env:
+      LANE: ${{ matrix.lane }}
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/shutdown-close-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: diagnostics
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Compare held-open and promptly closed HTTP connections
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli" PYTHONPATH="$PWD/test/functional"
+          python3 -m compileall -q test/functional >"$RUNNER_TEMP/python-compile.log" 2>&1
+          python3 - <<'PY'
+          import collections, json, os, shutil, signal, statistics, subprocess, tempfile
+          from pathlib import Path
+          root = Path(tempfile.mkdtemp(prefix="shutdown-phases-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = Path(os.environ["EVIDENCE"])
+          probe = Path("../diagnostics/.github/scripts/shutdown-rpc-close-probe.py").resolve()
+          cases = [(mode, delay, polls) for mode in ("all-open", "replies-close", "all-close")
+                   for delay in (0, 1000) for polls in (1, 3)]
+          records = []
+          for i in range(5):
+              order = cases[i % len(cases):] + cases[:i % len(cases)]
+              if i % 2:
+                  order.reverse()
+              for mode, delay, polls in order:
+                  datadir = root / ("%02d-%s-%d-%d" % (i, mode, delay, polls))
+                  log = root / (datadir.name + ".log")
+                  args = ["python3", str(probe), "--srcdir="+str(Path("src").resolve()),
+                          "--configfile="+str(Path("test/config.ini").resolve()),
+                          "--tmpdir="+str(datadir), "--nocleanup",
+                          "--probe-delay="+str(delay), "--probe-polls="+str(polls), "--probe-mode="+mode]
+                  with log.open("wb") as stream:
+                      proc = subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT,
+                                              start_new_session=True)
+                      try:
+                          rc = proc.wait(timeout=120)
+                      except subprocess.TimeoutExpired:
+                          os.killpg(proc.pid, signal.SIGKILL)
+                          proc.wait()
+                          rc = 124
+                  lines = log.read_text(errors="replace").splitlines()
+                  results = [json.loads(x.split("PHASE_RESULT ",1)[1]) for x in lines if x.startswith("PHASE_RESULT ")]
+                  result = results[0] if len(results)==1 else {"passed":False,"probe_error":"MissingOrDuplicateResult"}
+                  result.update(iteration=i+1, runner_exit=rc, delay_ms=delay, poll_count=polls, mode=mode)
+                  debug = datadir / "node0/regtest/debug.log"
+                  raw = debug.read_text(errors="replace") if debug.exists() else ""
+                  result["debug_flags"] = {
+                      "loopbreak": "HTTP event loop did not exit within allotted time" in raw,
+                      "wait_workers": "Waiting for HTTP worker threads to exit" in raw,
+                      "wait_event": "Waiting for HTTP event thread to exit" in raw,
+                      "shutdown_done": "Shutdown: done" in raw,
+                      "bind_failure": "Address already in use" in raw}
+                  records.append(result)
+                  print("TRIAL", json.dumps(result, sort_keys=True), flush=True)
+                  (evidence / "connection-results.json").write_text(json.dumps(records,indent=2))
+                  # Abort for incomplete instrumentation, daemon failure or timeout
+                  # rather than mixing trials. Retain actual lost replies if any.
+                  if rc==124 or result.get("probe_error") or result.get("exit",{}).get("code")!=0:
+                      raise SystemExit("Incomplete probe or unclean process exit; stop lane")
+                  if bool(result["passed"]) != (rc==0):
+                      raise SystemExit("Probe/runner verdict mismatch")
+                  shutil.rmtree(datadir)
+                  log.unlink()
+          summary = {}
+          for mode,delay,polls in cases:
+              trials=[r for r in records if r["mode"]==mode and r["delay_ms"]==delay and r["poll_count"]==polls]
+              def stats(values):
+                  return {"samples":len(values),"median":round(statistics.median(values),6),
+                          "maximum":round(max(values),6)} if values else {"samples":0}
+              summary[f"{mode}-{delay}ms-{polls}polls"] = {
+                  "trials":len(trials),"passed":sum(r["passed"] for r in trials),
+                  "stop_reply_errors":dict(collections.Counter(r["stop"].get("error","none") for r in trials)),
+                  "longpoll_errors":dict(collections.Counter(p.get("error","none") for r in trials for p in r["longpolls"])),
+                  "stop_reply_seconds":stats([r["stop"]["duration_seconds"] for r in trials if r["stop"]["ok"]]),
+                  "longpoll_seconds_after_stop":stats([p["seconds_after_stop"] for r in trials for p in r["longpolls"] if p["ok"]]),
+                  "exit_seconds_after_stop":stats([r["exit"]["seconds_after_stop"] for r in trials]),
+                  "loopbreak_count":sum(r["debug_flags"]["loopbreak"] for r in trials)}
+          print("SHUTDOWN CONNECTION SUMMARY",json.dumps(summary,sort_keys=True))
+          (evidence / "connection-summary.json").write_text(json.dumps(summary,indent=2))
+          if len(records)!=60:
+              raise SystemExit("Incomplete trials")
+          if os.environ["LANE"].startswith("candidate") and not all(r["passed"] for r in records):
+              raise SystemExit("Candidate lost RPC reply or failed shutdown")
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain only summarized test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shutdown-close-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/shutdown-close-evidence
+          retention-days: 30
+          if-no-files-found: warn
