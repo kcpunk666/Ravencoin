@@ -1,0 +1,323 @@
+name: Regtest independent-suite port lease comparison
+on:
+  push:
+    branches: [investigate/regtest-port-allocation]
+    paths:
+      - '.github/workflows/regtest-port-lease.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: regtest-port-lease-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master-pinned
+            event: pinned
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/port-lease-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Compare independent test suites and live wallet tests
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli" PYTHONPATH="$PWD/test/functional"
+          python3 - <<'PY'
+          import collections, errno, json, os, re, signal, subprocess, tempfile, textwrap
+          from pathlib import Path
+          root = Path(tempfile.mkdtemp(prefix="port-lease-", dir=os.environ["RUNNER_TEMP"]))
+          evidence = Path(os.environ["EVIDENCE"])
+          leases = root / "leases"
+          leases.mkdir(mode=0o700)
+          os.environ["REGTEST_PORT_LEASES"] = str(leases)
+          source = Path("test/functional/test_framework/util.py")
+          original = source.read_text()
+          start = original.index("def p2p_port(n):")
+          end = original.index("def rpc_url(",start)
+          seeded = textwrap.dedent("""
+              def p2p_port(n):
+                  assert 0 <= n < MAX_NODES
+                  assert PortSeed.n is not None
+                  return PORT_MIN + MAX_NODES * (PortSeed.n % (PORT_RANGE // MAX_NODES)) + n
+
+
+              def rpc_port(n):
+                  return p2p_port(n) + PORT_RANGE
+
+
+              """)
+          leased = textwrap.dedent("""
+              # Experimental Linux-only cooperative lease; CI-private directory.
+              import fcntl
+              _port_leases = {}
+
+
+              def _lease_port():
+                  for _ in range(1000):
+                      with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as probe:
+                          probe.bind(("", 0))
+                          port = probe.getsockname()[1]
+                          if port in _port_leases:
+                              continue
+                          lock = open(os.path.join(os.environ["REGTEST_PORT_LEASES"], str(port)), "a+b")
+                          try:
+                              fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                          except BlockingIOError:
+                              lock.close()
+                              continue
+                          # Retain the open lock for this entire test process, including
+                          # node restarts. The OS releases it when the process exits.
+                          _port_leases[port] = lock
+                          return port
+                  raise RuntimeError("Could not lease a regtest port")
+
+
+              def p2p_port(n):
+                  if p2p_ports[n] == -1:
+                      p2p_ports[n] = _lease_port()
+                  return p2p_ports[n]
+
+
+              def rpc_port(n):
+                  if rpc_ports[n] == -1:
+                      rpc_ports[n] = _lease_port()
+                  return rpc_ports[n]
+
+
+              """)
+          variants = {"control":original,"seeded":original[:start]+seeded+original[end:],
+                      "leased":original[:start]+leased+original[end:]}
+          for v in variants.values():
+              compile(v,str(source),"exec")
+          def activate(variant):
+              source.write_text(variants[variant])
+              subprocess.run(["python3","-m","compileall","-q","-f",str(source)],check=True,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          allocation_probe = textwrap.dedent("""
+              import collections, json, multiprocessing, socket
+              from test_framework import util
+
+              def worker(seed, queue, release):
+                  try:
+                      util.PortSeed.n = seed
+                      ports = [p for n in range(util.MAX_NODES) for p in (util.p2p_port(n),util.rpc_port(n))]
+                      assert all(isinstance(p,int) and 0 < p <= 65535 for p in ports)
+                      assert ports == [p for n in range(util.MAX_NODES) for p in (util.p2p_port(n),util.rpc_port(n))]
+                      queue.put({"ports":ports})
+                      if not release.wait(30):
+                          raise RuntimeError("Parent did not release allocation barrier")
+                  except Exception as exc:
+                      queue.put({"error":type(exc).__name__})
+                      raise
+
+              if __name__ == "__main__":
+                  ctx = multiprocessing.get_context("fork")
+                  results = []
+                  for i in range(120):
+                      queue = ctx.Queue()
+                      release = ctx.Event()
+                      # Each independent suite uses the same seed range 0..3.
+                      workers = [ctx.Process(target=worker,args=(seed,queue,release))
+                                 for seed in list(range(4))*2]
+                      sockets = []
+                      errors = collections.Counter()
+                      try:
+                          for worker_process in workers:
+                              worker_process.start()
+                          batch = [queue.get(timeout=15) for _ in workers]
+                          assert all("ports" in b for b in batch),batch
+                          assignments = [p for b in batch for p in b["ports"]]
+                          assert len(assignments)==128
+                          duplicates = len(assignments)-len(set(assignments))
+                          within = sum(len(b["ports"])-len(set(b["ports"])) for b in batch)
+                          for port in assignments:
+                              s = socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                              try:
+                                  s.bind(("0.0.0.0",port))
+                                  sockets.append(s)
+                              except OSError as exc:
+                                  errors[str(exc.errno)] += 1
+                                  s.close()
+                          results.append({"group":i+1,"duplicates":duplicates,
+                                          "within_worker_duplicates":within,"bind_errors":dict(errors)})
+                      finally:
+                          for s in sockets:
+                              s.close()
+                          release.set()
+                          for worker_process in workers:
+                              worker_process.join(timeout=5)
+                              if worker_process.is_alive():
+                                  worker_process.kill()
+                                  worker_process.join()
+                          queue.close()
+                      assert all(p.exitcode==0 for p in workers)
+                  print(json.dumps(results))
+              """)
+          probe = root/"allocation_probe.py"
+          probe.write_text(allocation_probe)
+          compile(allocation_probe,str(probe),"exec")
+          allocation_summary = {}
+          trials = []
+          tests = ["wallet_bip44.py","wallet_encryption.py"]
+          try:
+              for variant in variants:
+                  activate(variant)
+                  run = subprocess.run(["python3",str(probe)],check=True,timeout=300,
+                                       stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                  groups = json.loads(run.stdout)
+                  assert len(groups)==120
+                  allocation_summary[variant] = {
+                      "groups":len(groups),"ports_per_group":128,
+                      "duplicate_groups":sum(g["duplicates"]>0 for g in groups),
+                      "duplicate_assignments":sum(g["duplicates"] for g in groups),
+                      "within_worker_duplicates":sum(g["within_worker_duplicates"] for g in groups),
+                      "bind_error_groups":sum(bool(g["bind_errors"]) for g in groups),
+                      "bind_errors":sum(sum(g["bind_errors"].values()) for g in groups)}
+                  print("INDEPENDENT SUITE ALLOCATION",variant,json.dumps(allocation_summary[variant],sort_keys=True),flush=True)
+                  (evidence/(variant+"-groups.json")).write_text(json.dumps(groups,indent=2))
+                  (evidence/"allocation-summary.json").write_text(json.dumps(allocation_summary,indent=2))
+              # Live independent test processes, identical explicit seed, separate
+              # datadirs/cache paths. Seeded control is deliberately excluded here:
+              # the duplicate-seed synthetic experiment already tests its limitation.
+              for i in range(1,21):
+                  order = ["control","leased"] if i%2 else ["leased","control"]
+                  for variant in order:
+                      activate(variant)
+                      directory = root/("%02d-%s"%(i,variant))
+                      directory.mkdir()
+                      processes = []
+                      try:
+                          for test in tests:
+                              log = directory/(test+".log")
+                              stream = log.open("wb")
+                              args = ["python3","test/functional/"+test,
+                                      "--srcdir="+str(Path("src").resolve()),
+                                      "--configfile="+str(Path("test/config.ini").resolve()),
+                                      "--tmpdir="+str(directory/(test+"-data")),
+                                      "--cachedir="+str(directory/(test+"-cache")),"--portseed=0"]
+                              proc = subprocess.Popen(args,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+                              processes.append((test,proc,stream,log))
+                          for test,proc,stream,log in processes:
+                              try:
+                                  rc = proc.wait(timeout=300)
+                              except subprocess.TimeoutExpired:
+                                  os.killpg(proc.pid,signal.SIGKILL)
+                                  proc.wait()
+                                  rc = 124
+                              stream.close()
+                              raw = log.read_text(errors="replace")
+                              result = {"pair":i,"variant":variant,"test":test,"runner_exit":rc,
+                                        "flags":{"p2p_bind":"Unable to bind to" in raw or "Failed to listen on any port" in raw,
+                                                 "http_bind":"Unable to start HTTP server" in raw,
+                                                 "address_in_use":"Address already in use" in raw,
+                                                 "rpc_disconnect":"RemoteDisconnected" in raw,
+                                                 "assertion":"AssertionError" in raw}}
+                              trials.append(result)
+                              print("INDEPENDENT WALLET TRIAL",json.dumps(result,sort_keys=True),flush=True)
+                              (evidence/"wallet-trials.json").write_text(json.dumps(trials,indent=2))
+                              if rc==124:
+                                  raise SystemExit("Timed out; abort remaining trials")
+                      finally:
+                          for test,proc,stream,log in processes:
+                              if proc.poll() is None:
+                                  os.killpg(proc.pid,signal.SIGKILL)
+                                  proc.wait()
+                              if not stream.closed:
+                                  stream.close()
+          finally:
+              source.write_text(original)
+          summary = {}
+          for variant in ("control","leased"):
+              summary[variant] = {t:dict(collections.Counter("passed" if r["runner_exit"]==0 else "failed"
+                  for r in trials if r["variant"]==variant and r["test"]==t)) for t in tests}
+          print("INDEPENDENT WALLET SUMMARY",json.dumps(summary,sort_keys=True),flush=True)
+          (evidence/"wallet-summary.json").write_text(json.dumps(summary,indent=2))
+          if len(trials)!=80 or allocation_summary["leased"]["duplicate_assignments"] or allocation_summary["leased"]["bind_errors"]:
+              raise SystemExit("Incomplete evidence or lease allocation failure")
+          if any(r["variant"]=="leased" and r["runner_exit"]!=0 for r in trials):
+              raise SystemExit("Leased wallet run contained a failure; inspect evidence")
+          PY
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain only summarized test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-lease-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/port-lease-evidence
+          retention-days: 30
+          if-no-files-found: warn
