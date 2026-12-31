@@ -27,4 +27,14 @@ Artifact IDs: baseline 18313339791, candidate 18312609386 (30-day retention).
 
 Native wallet-enabled daemon and CLI, Ubuntu 22.04, Python 3.11, pinned dependency harness 73069cb1bf075fb04322edba451c9805ce420baa. Isolated clean regtest wallet only; no mainnet, Windows, macOS, GUI, or production wallet testing. No assertion about larger workloads or other snapshot RPCs. No intermittent failures observed in this single A/B run; it is not a stress test.
 
-Final integrated regression and full basic functional suite are pending.
+## Final integrated validation
+
+[Run 52983566352](https://github.com/kcpunk666/Ravencoin/actions/runs/52983566352), [job 164048397602](https://github.com/kcpunk666/Ravencoin/actions/runs/52983566352/job/164048397602), [artifact 18337119455](https://github.com/kcpunk666/Ravencoin/actions/runs/52983566352/artifacts/18337119455) (30-day retention).
+
+- Exact integrated candidate 88bf4d9832c3f7e80a7380cf293d41235590d428: native wallet-enabled daemon and CLI build, functional hashing helper, executable regression, and post-test source integrity all passed.
+- Direct snapshot regression: 6/6 passed.
+- Basic functional suite, jobs=1: 96 passed, 0 failed, 0 skipped; 830 seconds wall-clock runtime reported by test runner, 809 seconds accumulated test time. Includes rpc_snapshot_purge, feature_rewards and feature_assets.
+- Pre-existing Python 3.11 SyntaxWarnings in test_framework/util.py (literal identity comparison) appeared on the standalone run; no warnings were suppressed. GitHub runner also reported Node.js action deprecation warnings.
+- No intermittent failures observed in this validation; not repeated stress testing. Linux regtest only, as above. No extended suite or full C++ unit suite claimed.
+- Upstream master still matched the baseline at final comparison; candidate two commits ahead, zero behind, exactly three changed files.
+
