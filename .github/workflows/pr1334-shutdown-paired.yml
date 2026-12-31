@@ -1,0 +1,155 @@
+name: PR 1334 paired same-runner shutdown A/B
+on:
+  push:
+    branches: [investigate/pr1334-receive-pauses]
+    paths:
+      - '.github/workflows/pr1334-shutdown-paired.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      JOBS: '4'
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+      DEVELOP_SHA: 22549129888d02e0e08fcdb9f96f3c699167e774
+      CANDIDATE_SHA: 671c111bd8e8facde0ea205c70a32ec687915a32
+      EVIDENCE_ROOT: ${{ github.workspace }}/paired-shutdown-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: RavenProject/Ravencoin
+          ref: 22549129888d02e0e08fcdb9f96f3c699167e774
+          persist-credentials: false
+          path: develop
+      - uses: actions/checkout@v4
+        with:
+          repository: benjioh5/Ravencoin
+          ref: 671c111bd8e8facde0ea205c70a32ec687915a32
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify source and prepare common runner
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_ROOT"/{develop,candidate}
+          test "$(git -C develop rev-parse HEAD)" = "$DEVELOP_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git -C develop diff --exit-code HEAD
+          git -C candidate diff --exit-code HEAD
+          cmp develop/test/functional/feature_shutdown.py candidate/test/functional/feature_shutdown.py
+          cmp develop/test/functional/test_runner.py candidate/test/functional/test_runner.py
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+          uname -a
+          nproc
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('develop/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build both exact revisions independently on this runner
+        id: builds
+        run: |
+          set -euo pipefail
+          common="$RUNNER_TEMP"
+          mkdir -p "$common/raven-cache/"{sources,built}
+          for lane in develop candidate; do
+            (
+              cd "$GITHUB_WORKSPACE/$lane"
+              export EVIDENCE="$EVIDENCE_ROOT/$lane"
+              export RUNNER_TEMP="$common/build-$lane"
+              mkdir -p "$RUNNER_TEMP"
+              ln -s "$common/raven-cache" "$RUNNER_TEMP/raven-cache"
+              if [ "$lane" = develop ]; then export TARGET_SHA="$DEVELOP_SHA"; else export TARGET_SHA="$CANDIDATE_SHA"; fi
+              git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+              bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+              grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+              make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+              test -x src/test/test_raven_hash
+            )
+          done
+      - name: Warm each functional framework
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          root="$(mktemp -d "$RUNNER_TEMP/paired-warm.XXXXXX")"
+          for lane in develop candidate; do
+            (
+              cd "$GITHUB_WORKSPACE/$lane"
+              export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+              timeout --kill-after=30s 5m python3 test/functional/p2p_leak_tx.py --tmpdir="$root/$lane" 2>&1 | tee "$EVIDENCE_ROOT/$lane/warm.log"
+            )
+          done
+      - name: Alternate 40 fresh shutdown trials per revision
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          root="$(mktemp -d "$RUNNER_TEMP/paired-shutdown.XXXXXX")"
+          printf 'pair,lane,outcome,exit_code\n' >"$EVIDENCE_ROOT/results.csv"
+          for i in $(seq 1 40); do
+            if (( i % 2 )); then order=(develop candidate); else order=(candidate develop); fi
+            for lane in "${order[@]}"; do
+              (
+                cd "$GITHUB_WORKSPACE/$lane"
+                export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+                tmp="$root/$i/$lane"
+                mkdir -p "$tmp"
+                log="$EVIDENCE_ROOT/$lane/shutdown-$i.log"
+                rc=0
+                timeout --kill-after=10s 2m python3 test/functional/test_runner.py feature_shutdown.py --jobs=1 --tmpdirprefix="$tmp" --quiet >"$log" 2>&1 || rc=$?
+                if [ "$rc" -eq 0 ] && grep -Eq 'feature_shutdown\.py[[:space:]]*\|[[:space:]]*✓ Passed' "$log"; then
+                  result=PASS
+                elif grep -q 'RemoteDisconnected' "$log" && grep -q 'ConnectionRefusedError' "$log" && grep -Eq 'feature_shutdown\.py[[:space:]]*\|[[:space:]]*✖ Failed' "$log"; then
+                  result=SHUTDOWN_DISCONNECT
+                else
+                  result=OTHER_FAILURE
+                fi
+                printf '%s,%s,%s,%s\n' "$i" "$lane" "$result" "$rc" | tee -a "$EVIDENCE_ROOT/results.csv"
+                if [ "$result" != PASS ]; then cat "$log"; fi
+              )
+            done
+          done
+          python3 - <<'PY' | tee "$EVIDENCE_ROOT/summary.log"
+          import csv, collections, os
+          from pathlib import Path
+          rows = list(csv.DictReader((Path(os.environ['EVIDENCE_ROOT']) / 'results.csv').open()))
+          assert len(rows) == 80
+          for lane in ('develop', 'candidate'):
+              counts = collections.Counter(r['outcome'] for r in rows if r['lane'] == lane)
+              assert sum(counts.values()) == 40
+              print(f'SUMMARY {lane} pass={counts["PASS"]} shutdown_disconnect={counts["SHUTDOWN_DISCONNECT"]} other={counts["OTHER_FAILURE"]} total=40')
+          if any(r['outcome'] != 'PASS' for r in rows):
+              raise SystemExit(1)
+          PY
+      - name: Verify tracked source unchanged
+        if: ${{ always() && steps.builds.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test "$(git -C develop rev-parse HEAD)" = "$DEVELOP_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          for lane in develop candidate; do
+            git -C "$lane" diff --exit-code HEAD -- src test configure.ac depends
+            git -C "$lane" status --porcelain | tee "$EVIDENCE_ROOT/$lane/final-status.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-shutdown-${{ github.run_id }}
+          path: ${{ github.workspace }}/paired-shutdown-evidence
+          retention-days: 30
+          if-no-files-found: warn
