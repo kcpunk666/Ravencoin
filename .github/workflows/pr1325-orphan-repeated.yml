@@ -1,0 +1,135 @@
+name: PR 1325 repeated local responsiveness A/B
+on:
+  push:
+    branches: [investigate/pr1325-orphan-processing]
+    paths:
+      - '.github/workflows/pr1325-orphan-repeated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr1325-orphan-repeated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate
+            repo: NiftyRaven/add-pull-request-template
+            revision: b3553e9428fbe2192d3c27eb8d6d408b96412f43
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/pr1325-orphan-repeated-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: NiftyRaven/add-pull-request-template
+          ref: b3553e9428fbe2192d3c27eb8d6d408b96412f43
+          persist-credentials: false
+          path: author
+          sparse-checkout: test/functional/p2p_orphan_processing.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Repeat original local regression with log-order instrumentation
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          export PYTHONPATH="$PWD/test/functional"
+          root="$(mktemp -d "$RUNNER_TEMP/orphan-repeat.XXXXXX")"
+          python3 - "$root/instrumented.py" <<'PY'
+          import pathlib, sys
+          src = pathlib.Path("../author/test/functional/p2p_orphan_processing.py").read_text()
+          marker = "        assert ping_at < last_orphan_at"
+          assert src.count(marker) == 1
+          instrument = '''        first_orphan_at = next(i for i, line in enumerate(new_log) if "accepted orphan tx" in line)
+                  self.log.info("ORDER first=%d ping=%d last=%d", first_orphan_at, ping_at, last_orphan_at)
+          '''
+          pathlib.Path(sys.argv[1]).write_text(src.replace(marker, instrument + marker))
+          PY
+          fail=0
+          for i in $(seq 1 15); do
+            if timeout --kill-after=30s 5m python3 "$root/instrumented.py" --tmpdir="$root/trial-$i" 2>&1 | tee "$EVIDENCE/trial-$i.log"; then
+              echo "TRIAL $i PASS" | tee -a "$EVIDENCE/trials.txt"
+            else
+              echo "TRIAL $i FAIL" | tee -a "$EVIDENCE/trials.txt"
+              fail=1
+            fi
+          done
+          exit "$fail"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr1325-orphan-repeated-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/pr1325-orphan-repeated-evidence
+          retention-days: 30
+          if-no-files-found: warn
