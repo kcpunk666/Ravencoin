@@ -1,0 +1,149 @@
+name: Cold versus warm block-cache mocktime validation
+on:
+  push:
+    branches: [investigate/wallet-mempool-sync]
+    paths:
+      - '.github/workflows/cache-mocktime-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cache-mocktime-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate
+            repo: kcpunk666/Ravencoin
+            revision: 0219d17b60ff3156fcfbb16b7e59d1cd2679ea71
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/cache-mocktime-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 5a34f4b78a9188670d6681be33fad06260a69d8f
+          persist-credentials: false
+          path: probe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Compare independent cold and warm cache pairs
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/cache-clock.XXXXXX")"
+          cp ../probe/.github/scripts/cache-mocktime-probe.py test/functional/cache_mocktime_probe.py
+          trap 'rm -f test/functional/cache_mocktime_probe.py' EXIT
+          printf 'mode,pair,cache_state,exit_code,seconds\n' > "$EVIDENCE/results.csv"
+          failed=0
+          run_case() {
+            local mode="$1" i="$2" state="$3" cache="$4" script="$5" start=$SECONDS rc=0
+            local label="$mode-$i-$state"
+            if timeout --kill-after=15s 5m python3 "test/functional/$script.py" --cachedir="$cache" --tmpdir="$root/$label" 2>&1 | tee "$EVIDENCE/$label.log"; then
+              :
+            else
+              rc=$?
+              failed=1
+            fi
+            printf '%s,%s,%s,%s,%s\n' "$mode" "$i" "$state" "$rc" "$((SECONDS - start))" | tee -a "$EVIDENCE/results.csv"
+          }
+          export CLOCK_PROBE_MODE=wallet
+          for i in $(seq 1 4); do
+            if [ $((i % 2)) -eq 1 ]; then modes=(original probe); else modes=(probe original); fi
+            for mode in "${modes[@]}"; do
+              cache="$root/cache-$mode-$i"
+              script=wallet_listtransactions
+              if [ "$mode" = probe ]; then script=cache_mocktime_probe; fi
+              test ! -e "$cache"
+              run_case "$mode" "$i" cold "$cache" "$script"
+              test -d "$cache/node0" -a -d "$cache/node1"
+              run_case "$mode" "$i" warm "$cache" "$script"
+            done
+          done
+          export CLOCK_PROBE_MODE=unmocked
+          run_case unmocked 1 cold "$root/cache-unmocked" cache_mocktime_probe
+          run_case unmocked 1 warm "$root/cache-unmocked" cache_mocktime_probe
+          for script in wallet_basic wallet_groups rpc_addressindex; do
+            run_case "$script" 1 regression "$root/cache-probe-1" "$script"
+          done
+          cat "$EVIDENCE/results.csv"
+          test "$(wc -l < "$EVIDENCE/results.csv")" -eq 22
+          exit "$failed"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-mocktime-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/cache-mocktime-evidence
+          retention-days: 30
+          if-no-files-found: warn
