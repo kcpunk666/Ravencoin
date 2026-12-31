@@ -3350,6 +3350,7 @@ bool CWallet::CreateTransactionAll(const std::vector<CRecipient>& vecSend, CWall
         std::set<CInputCoin> setCoins;
 
         std::set<CInputCoin> setAssets;
+        const uint32_t nSequence = CTxIn::SEQUENCE_FINAL - 1;
         LOCK2(cs_main, cs_wallet);
         {
             /** RVN START */
@@ -3394,8 +3395,6 @@ bool CWallet::CreateTransactionAll(const std::vector<CRecipient>& vecSend, CWall
             nFeeRet = 0;
             bool pick_new_inputs = true;
             CAmount nValueIn = 0;
-
-            const uint32_t nSequence = CTxIn::SEQUENCE_FINAL - 1;
 
             // Start with no fee and loop until there is enough fee
             while (true)
