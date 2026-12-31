@@ -1,0 +1,136 @@
+name: PR 1334 shutdown failure frequency A/B
+on:
+  push:
+    branches: [investigate/pr1334-receive-pauses]
+    paths:
+      - '.github/workflows/pr1334-shutdown-repeat.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr1334-shutdown-repeat-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: develop
+            repo: RavenProject/Ravencoin
+            revision: 22549129888d02e0e08fcdb9f96f3c699167e774
+          - lane: candidate
+            repo: benjioh5/Ravencoin
+            revision: 671c111bd8e8facde0ea205c70a32ec687915a32
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/pr1334-shutdown-repeat-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Warm Python modules
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/shutdown-warm.XXXXXX")"
+          timeout --kill-after=30s 5m python3 test/functional/p2p_leak_tx.py --tmpdir="$root/test" 2>&1 | tee "$EVIDENCE/warm.log"
+      - name: Repeat exact feature_shutdown test 25 times
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/shutdown-repeat.XXXXXX")"
+          passed=0
+          known=0
+          other=0
+          for i in $(seq 1 25); do
+            mkdir -p "$root/$i"
+            log="$EVIDENCE/shutdown-$i.log"
+            rc=0
+            timeout --kill-after=10s 2m python3 test/functional/test_runner.py feature_shutdown.py --jobs=1 --tmpdirprefix="$root/$i" --quiet >"$log" 2>&1 || rc=$?
+            cat "$log"
+            if [ "$rc" -eq 0 ] && grep -Eq 'feature_shutdown\.py[[:space:]]*\|[[:space:]]*✓ Passed' "$log"; then
+              passed=$((passed+1))
+              echo "RESULT iteration=$i PASS"
+            elif grep -q 'RemoteDisconnected' "$log" && grep -q 'ConnectionRefusedError' "$log" && grep -Eq 'feature_shutdown\.py[[:space:]]*\|[[:space:]]*✖ Failed' "$log"; then
+              known=$((known+1))
+              echo "RESULT iteration=$i SHUTDOWN_DISCONNECT rc=$rc"
+            else
+              other=$((other+1))
+              echo "RESULT iteration=$i OTHER_FAILURE rc=$rc"
+            fi
+          done
+          printf 'SUMMARY pass=%s shutdown_disconnect=%s other=%s total=25\n' "$passed" "$known" "$other" | tee "$EVIDENCE/summary.log"
+          test "$passed" -eq 25
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr1334-shutdown-repeat-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/pr1334-shutdown-repeat-evidence
+          retention-days: 30
+          if-no-files-found: warn
