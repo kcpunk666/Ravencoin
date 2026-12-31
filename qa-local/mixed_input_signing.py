@@ -37,7 +37,8 @@ class MixedInputSigning(RavenTestFramework):
             assert sender.gettransaction(receipt)["confirmations"] > 0
             assert_equal(sender.listmyassets(asset=ASSET)[ASSET], 25 * (i + 1))
         assert_equal(sender.listmyassets(asset=ASSET)[ASSET], 100)
-        assert_equal(source.listmyassets(asset=ASSET), {})
+        # listmyassets also returns the matching ownership token.
+        assert_equal(source.listmyassets(asset=ASSET), {ASSET + "!": 1})
 
         # 95 units cannot be covered by fewer than four 25-unit asset inputs.
         # The wallet must also select one or more native RVN inputs for fees.
@@ -46,6 +47,7 @@ class MixedInputSigning(RavenTestFramework):
         parents = [vin["txid"] for vin in decoded["vin"]]
         assert set(receipts).issubset(parents), "Expected all four asset receipts to be selected"
         assert len(parents) >= 5, "Expected an additional native fee input"
+        assert all(vin["sequence"] == 0xfffffffe for vin in decoded["vin"]), "Input sequence changed"
         assert sender.gettransaction(txid)["fee"] < 0
         self.log.info("Mixed transaction selected %d inputs, four known asset receipts and native fee input(s)", len(parents))
 
