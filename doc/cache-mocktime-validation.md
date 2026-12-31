@@ -29,3 +29,19 @@ All 8 master cold wallet attempts failed with a mempool synchronization timeout 
 Artifacts: master `18305550290`; candidate `18303693795` (30-day retention), logs only.
 
 This confirms the cache-dependent clock loss and its causal role in this reproduced wallet test failure. It does not establish the cause of every mempool synchronization issue. Further regression results will be recorded separately; Windows/macOS and the complete suite have not yet been validated by this comparison.
+
+## Broader regression validation
+
+[Run 52909462107](https://github.com/kcpunk666/Ravencoin/actions/runs/52909462107) compared the same pinned source revisions with fresh native builds and exact-source verification, on Linux using Python 3.11.18. Three independently generated caches per lane tested unmodified `wallet_listreceivedby.py`, each followed by a warm-cache run. The complete basic functional suite then ran serially without modifications.
+
+| Case | Master | Candidate |
+|---|---:|---:|
+| wallet_listreceivedby, independent cold caches | 0/3 | 3/3 |
+| wallet_listreceivedby, matching warm caches | 3/3 | 3/3 |
+| Basic functional suite (95 test cases) | 94/95 | 95/95 |
+
+Master cold attempts failed after 66–67 seconds; candidate cold attempts passed in 9–16 seconds. The master basic suite's only failure was `feature_shutdown.py`, whose RPC worker thread reported `RemoteDisconnected` during shutdown. The candidate passed that test on this run, but the cache-clock correction is not an RPC shutdown fix and the difference should not be attributed to it. Serial suite durations were 779 s (master) and 784 s (candidate), accumulated. No extended suite, Windows or macOS validation is claimed.
+
+Evidence artifacts: [master](https://github.com/kcpunk666/Ravencoin/actions/runs/52909462107/artifacts/18307936934), [candidate](https://github.com/kcpunk666/Ravencoin/actions/runs/52909462107/artifacts/18307891586). Logs only; no wallet or node datadir artifacts retained.
+
+Together the focused comparisons show 11/11 cold-cache wallet tests failing on master and passing on the candidate (including four instrumented attempts), while warm-cache controls passed on both. The isolated correction is ready for upstream review.
