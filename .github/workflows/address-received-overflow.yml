@@ -1,4 +1,4 @@
-name: PR 1322 address received overflow validation
+name: PR 1322 overflow validation with isolated compile fix
 on:
   push:
     branches: [investigate/address-received-overflow]
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   validate:
     if: github.repository == 'kcpunk666/Ravencoin'
-    name: ${{ matrix.lane }}
+    name: ${{ matrix.label }}
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     strategy:
@@ -21,13 +21,15 @@ jobs:
       matrix:
         include:
           - lane: develop
+            label: upstream-develop
             event: pinned
             repo: RavenProject/Ravencoin
             revision: 22549129888d02e0e08fcdb9f96f3c699167e774
           - lane: candidate
+            label: candidate-with-iterator-fix
             event: pinned
-            repo: Tabakkui/Ravencoin
-            revision: c4ba767ed4d9be1686610e2f21930791827a0ab6
+            repo: kcpunk666/Ravencoin
+            revision: 8bc9aa9841b32478f76e06d2a32be830a286f666
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/address-received-overflow-evidence
@@ -52,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kcpunk666/Ravencoin
-          ref: e0a5fa67db0e2203979734e759453d9060ff7a02
+          ref: 47f3b35ae91216496327eab35193e7c5053d27d7
           persist-credentials: false
           path: probe
       - uses: actions/setup-python@v5
