@@ -24,3 +24,11 @@ Evidence: [master logs artifact](https://github.com/kcpunk666/Ravencoin/actions/
 ## Permanent regression coverage
 
 The same focused diagnostic was promoted into an executable `test/functional/rpc_asset_named_arguments.py` and registered with the basic test runner at `bcbac56dbcfa1fc0723ba532aa9682956748d4d3`. The script retains all 13 cases; only header/class name/unused import changed versus the validated probe. A final run checks the exact new candidate including standard test-runner integration and broader basic functional suite. No Windows or macOS validation claimed.
+
+## Final candidate integration
+
+[Run 52917764005](https://github.com/kcpunk666/Ravencoin/actions/runs/52917764005), exact candidate `bcbac56dbcfa1fc0723ba532aa9682956748d4d3`. Native wallet-enabled build, functional hashing helper, executable test check, and tracked source integrity checks succeeded. The complete serial basic functional suite passed **96/96** including the newly registered named argument test (794 s accumulated).
+
+The separate first invocation of the new test returned 13/13 successful case results and the framework printed “Tests successful”, but the runner marked it failed because stderr contained two Python 3.11 SyntaxWarnings from existing `test_framework/util.py` lines 376 and 385 (`is -1`). The upstream pinned source contains those same lines, and the existing runner accepts an exit-zero test only if stderr is empty. The full suite subsequently ran the new test successfully with no runner failure. The overall workflow is therefore red; no RPC assertion failed in either invocation. The pre-existing test-framework warning behavior is not changed by this PR, and was not suppressed or rerun to conceal it.
+
+[Final candidate evidence artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/52917764005/artifacts/18311008121). Linux-only; no extended functional suite, Windows, or macOS validation claimed.
