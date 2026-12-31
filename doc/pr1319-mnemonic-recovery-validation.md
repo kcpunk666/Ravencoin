@@ -39,5 +39,27 @@ Runner wall time: develop 823 s, candidate 810 s; this single pair is not a perf
 - [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/job/164068453380), [artifact 18340549591](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/artifacts/18340549591).
 - [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/job/164068453180), [artifact 18340619143](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/artifacts/18340619143).
 
-No changes or comments to the author's PR. Native RVN recovery and wallet isolation evidence are complete for these fixtures. Asset recovery, spending after restore, GUI and other platforms remain unverified.
+No changes or comments to the author's PR. Native RVN recovery and wallet isolation evidence are complete for these fixtures.
+
+## Historical asset recovery and spending
+
+[Run 52996283794](https://github.com/kcpunk666/Ravencoin/actions/runs/52996283794), same exact target revisions, independent probe 3018938115e4419c8de0e8a35569ff2820ae387d. Synthetic BIP39 extension, historical regtest blocks, two wallets, explicit keypool of 20.
+
+| Check | Develop | PR candidate |
+| --- | --- | --- |
+| Original RVN balance restored | 0 vs 1164499.99643300 | 1164499.99643300 |
+| Issued asset balance restored | Absent vs 100 | 100 |
+| Asset ownership token restored | Absent vs 1 | 1 |
+| Historical issue transaction lookup and restart persistence | Not reached | PASS |
+| Confirmed transfer of 7 units to unrelated address; 93 units and owner token retained after restart | Not reached | PASS |
+
+Develop failed exactly at the combined wallet balance/asset assertion after both known addresses were found to be owned. Candidate passed all checks; both builds, hashing helper and source integrity passed. The unrelated recipient's on-chain balance was checked on the sending node (not an independent recipient-wallet balance claim).
+
+- [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/52996283794/job/164091068762), [artifact 18343655174](https://github.com/kcpunk666/Ravencoin/actions/runs/52996283794/artifacts/18343655174).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/52996283794/job/164091069200), [artifact 18341334758](https://github.com/kcpunk666/Ravencoin/actions/runs/52996283794/artifacts/18341334758).
+
+## Recommendation for the author
+
+Independent evidence supports the headless regtest recovery fix. Register wallet_mnemonic_rescan.py in BASE_SCRIPTS, and retain the original test plus consider historical asset/extension cases. GUI restore, pruned chains, key gaps beyond the tested keypool, long-chain performance and other platforms remain unverified. No claim that all wallet recovery failures share this root cause. No existing PR changed or commented on.
+
 
