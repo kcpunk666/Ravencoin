@@ -18,11 +18,24 @@ class SendArgumentsTest(RavenTestFramework):
         n, receiver = self.nodes
         n.generate(110)
         self.sync_all()
-        source = n.getnewaddress()
-        n.sendtoaddress(source, 200)
-        n.generate(1)
-        self.sync_all()
+        source = None
         assert_equal(n.settxfee(Decimal("0.01")), True)
+
+        def fund_source():
+            # Ordinary wallet sends can consume the smallest UTXO, including a
+            # prior test's source. Fund a fresh address immediately before each
+            # source-restricted call and verify the confirmed spendable output.
+            address = n.getnewaddress()
+            txid = n.sendtoaddress(address, 200)
+            n.generate(1)
+            self.sync_all()
+            outputs = n.listunspent(1, 9999999, [address])
+            assert_equal(len(outputs), 1)
+            assert_equal(outputs[0]["txid"], txid)
+            assert_equal(outputs[0]["amount"], Decimal("200"))
+            assert_equal(outputs[0]["spendable"], True)
+            self.log.info("SOURCE_FUNDED amount=%s", outputs[0]["amount"])
+            return address
 
         def verify(txid, dest, amount, subtract=False, comment=None, comment_to=None, restricted=False):
             tx = n.gettransaction(txid)
@@ -53,6 +66,7 @@ class SendArgumentsTest(RavenTestFramework):
             if method == "sendtoaddress":
                 txid = n.sendtoaddress(dest, 2)
             elif method == "sendfromaddress":
+                source = fund_source()
                 txid = n.sendfromaddress(source, dest, 2)
             else:
                 txid = n.sendmany("", {dest: 2})
@@ -60,6 +74,9 @@ class SendArgumentsTest(RavenTestFramework):
             self.log.info("MINIMAL_OK %s", method)
 
         def exercise(label, invoke, subtract=False, comment=None, comment_to=None, restricted=False):
+            nonlocal source
+            if restricted:
+                source = fund_source()
             dest = receiver.getnewaddress()
             before = set(n.getrawmempool())
             try:
@@ -68,6 +85,7 @@ class SendArgumentsTest(RavenTestFramework):
                 if lane != "master":
                     raise
                 assert_equal(set(n.getrawmempool()), before)
+                assert "funds" not in error.error["message"].lower(), error.error
                 self.log.info("BASELINE_ARGUMENT_FAILURE %s code=%s message=%s",
                               label, error.error["code"], error.error["message"])
                 return
@@ -93,6 +111,7 @@ class SendArgumentsTest(RavenTestFramework):
         exercise("sendmany_named_mode", lambda d: n.sendmany(fromaccount="", amounts={d: 2}, estimate_mode="ECONOMICAL"))
 
         if lane == "candidate":
+            source = fund_source()
             dest = receiver.getnewaddress()
             before = set(n.getrawmempool())
             assert_raises_rpc_error(-8, "Invalid estimate_mode", n.sendtoaddress, dest, 2, "", "", False, 2, "INVALID")
