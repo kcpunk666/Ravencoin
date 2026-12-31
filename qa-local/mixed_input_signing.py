@@ -25,10 +25,17 @@ class MixedInputSigning(RavenTestFramework):
 
         # Create four confirmed independent asset receipts into the sender wallet.
         receipts = []
-        for _ in range(4):
-            receipts.append(source.transfer(ASSET, 25, sender.getnewaddress())[0])
-            sender.generate(1)
+        for i in range(4):
+            receipt = source.transfer(ASSET, 25, sender.getnewaddress())[0]
+            receipts.append(receipt)
+            # The miner is a different peer; wait for relay before mining.
             self.sync_all()
+            assert receipt in sender.getrawmempool()
+            block = sender.generate(1)[0]
+            assert receipt in sender.getblock(block)["tx"]
+            self.sync_all()
+            assert sender.gettransaction(receipt)["confirmations"] > 0
+            assert_equal(sender.listmyassets(asset=ASSET)[ASSET], 25 * (i + 1))
         assert_equal(sender.listmyassets(asset=ASSET)[ASSET], 100)
         assert_equal(source.listmyassets(asset=ASSET), {})
 
@@ -42,7 +49,8 @@ class MixedInputSigning(RavenTestFramework):
         assert sender.gettransaction(txid)["fee"] < 0
         self.log.info("Mixed transaction selected %d inputs, four known asset receipts and native fee input(s)", len(parents))
 
-        sender.generate(1)
+        block = sender.generate(1)[0]
+        assert txid in sender.getblock(block)["tx"]
         self.sync_all()
         assert sender.gettransaction(txid)["confirmations"] > 0
         assert_equal(sender.listmyassets(asset=ASSET)[ASSET], 5)
