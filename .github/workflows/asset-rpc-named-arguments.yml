@@ -1,4 +1,4 @@
-name: Asset RPC named argument A/B validation
+name: Asset RPC permanent regression and basic suite
 on:
   push:
     branches: [investigate/asset-rpc-named-arguments]
@@ -20,12 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: master
-            repo: RavenProject/Ravencoin
-            revision: 6d48ae0175b10283248146ae3080e2ba70966739
           - lane: candidate
             repo: kcpunk666/Ravencoin
-            revision: fbd5b55c1cfe1dd108e1469040524e2fbce6773e
+            revision: bcbac56dbcfa1fc0723ba532aa9682956748d4d3
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/asset-rpc-named-arguments-evidence
@@ -47,12 +44,6 @@ jobs:
           fetch-depth: 3
           persist-credentials: false
           path: target
-      - uses: actions/checkout@v4
-        with:
-          repository: kcpunk666/Ravencoin
-          ref: 21e0f32707dd16191002175dc1f85554f969a16e
-          persist-credentials: false
-          path: probe
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -87,33 +78,24 @@ jobs:
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
           test -x src/test/test_raven_hash
-      - name: Run focused named RPC probe on isolated regtest
+      - name: Verify registration and executable regression test
         working-directory: target
         run: |
           set -euo pipefail
           ulimit -c 0
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
-          export PYTHONPATH="$PWD/test/functional"
-          root="$(mktemp -d "$RUNNER_TEMP/asset-named-probe.XXXXXX")"
-          timeout --kill-after=30s 15m python3 ../probe/qa-local/asset_named_arguments_probe.py --tmpdir="$root/datadir" 2>&1 | tee "$EVIDENCE/probe.log"
-      - name: Run unmodified asset and restricted asset regression tests
+          test -x test/functional/rpc_asset_named_arguments.py
+          root="$(mktemp -d "$RUNNER_TEMP/asset-named-runner.XXXXXX")"
+          timeout --kill-after=30s 20m python3 test/functional/test_runner.py rpc_asset_named_arguments.py --jobs=1 --tmpdirprefix="$root" 2>&1 | tee "$EVIDENCE/standard-runner.log"
+      - name: Run complete basic functional suite
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: |
           set -euo pipefail
           ulimit -c 0
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
-          root="$(mktemp -d "$RUNNER_TEMP/asset-named-regression.XXXXXX")"
-          failed=0
-          for script in feature_assets feature_restricted_assets feature_listmyassets rpc_assettransfer; do
-            if timeout --kill-after=30s 25m python3 "test/functional/$script.py" --tmpdir="$root/$script" 2>&1 | tee "$EVIDENCE/$script.log"; then
-              echo "$script PASS"
-            else
-              echo "$script FAIL"
-              failed=1
-            fi
-          done
-          exit "$failed"
+          root="$(mktemp -d "$RUNNER_TEMP/asset-named-full.XXXXXX")"
+          timeout --kill-after=60s 130m python3 test/functional/test_runner.py --jobs=1 --tmpdirprefix="$root" --quiet 2>&1 | tee "$EVIDENCE/full-functional.log"
       - name: Verify exact source unchanged
         if: ${{ always() && steps.build.outcome == 'success' }}
         working-directory: target
