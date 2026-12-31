@@ -1,0 +1,154 @@
+name: PR 1223 wallet send RPC parameter validation
+on:
+  push:
+    branches: [investigate/wallet-send-rpc-parameters]
+    paths:
+      - '.github/workflows/wallet-send-rpc-parameters.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wallet-send-rpc-parameters-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master
+            label: upstream-master
+            event: pinned
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate
+            label: exact-PR-head
+            event: pinned
+            repo: michaelmcshinsky/Ravencoin
+            revision: 9a8a90c5473deb8d008e27231e85de0b50bd2de2
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/wallet-send-rpc-parameters-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: e81c2e33b960e80734d1755028300999038f843e
+          persist-credentials: false
+          path: probe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Build unit test binary
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
+          test -x src/test/test_raven
+      - name: Run RPC unit suite
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=30s 15m src/test/test_raven --run_test=rpc_tests --log_level=test_suite 2>&1 | tee "$EVIDENCE/rpc_tests.log"
+      - name: Compare wallet RPC parameters on isolated regtest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/send-args.XXXXXX")"
+          cp ../probe/.github/scripts/wallet-send-rpc-parameters.py test/functional/wallet_send_rpc_parameters_probe.py
+          trap 'rm -f test/functional/wallet_send_rpc_parameters_probe.py' EXIT
+          timeout --kill-after=30s 15m python3 test/functional/wallet_send_rpc_parameters_probe.py --tmpdir="$root/diagnostic" 2>&1 | tee "$EVIDENCE/send-args.log"
+          grep 'SEND_ARGUMENT_VALIDATION_COMPLETE' "$EVIDENCE/send-args.log"
+          if [ "$VALIDATION_LANE" = candidate ]; then
+            test "$(grep -c 'TestFramework (INFO): CANDIDATE_ARGUMENT_OK' "$EVIDENCE/send-args.log")" -eq 11
+            grep 'INVALID_MODES_REJECTED' "$EVIDENCE/send-args.log"
+          else
+            test "$(grep -c 'TestFramework (INFO): BASELINE_ARGUMENT_FAILURE' "$EVIDENCE/send-args.log")" -eq 11
+          fi
+      - name: Run existing wallet regression scripts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/send-regressions.XXXXXX")"
+          failed=0
+          for script in wallet_basic wallet_create_tx wallet_listtransactions wallet_groups; do
+            if ! timeout --kill-after=30s 15m python3 "test/functional/$script.py" --tmpdir="$root/$script" 2>&1 | tee "$EVIDENCE/$script.log"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-send-rpc-parameters-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/wallet-send-rpc-parameters-evidence
+          retention-days: 30
+          if-no-files-found: warn
