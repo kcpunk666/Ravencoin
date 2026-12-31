@@ -1,4 +1,4 @@
-name: Raw transaction latency release and restart comparison
+name: Raw transaction lookup candidate A B
 on:
   push:
     branches: [investigate/rawtransaction-latency]
@@ -24,10 +24,10 @@ jobs:
             event: pinned
             repo: RavenProject/Ravencoin
             revision: 6d48ae0175b10283248146ae3080e2ba70966739
-          - lane: v4.8.0
+          - lane: candidate
             event: pinned
-            repo: RavenProject/Ravencoin
-            revision: 22549129888d02e0e08fcdb9f96f3c699167e774
+            repo: kcpunk666/Ravencoin
+            revision: 993b225e002903737c1fc496c88cec2891e95a7c
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/rawtransaction-latency-evidence
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kcpunk666/Ravencoin
-          ref: 3c2127b1b7b69a2f6777100c6abddaf1bdbd5fc2
+          ref: d3364e551a4cb98bf37e0106c65c24da00a27219
           persist-credentials: false
           path: probe
       - uses: actions/setup-python@v5
@@ -98,7 +98,7 @@ jobs:
           cp ../probe/.github/scripts/rawtransaction-latency.py test/functional/rawtransaction_latency_probe.py
           timeout --kill-after=30s 10m python3 test/functional/rawtransaction_latency_probe.py --tmpdir="$root/diagnostic" 2>&1 | tee "$EVIDENCE/latency.log"
           grep 'LOOKUP_DIAGNOSTICS_COMPLETE' "$EVIDENCE/latency.log"
-          for script in rpc_rawtransaction rpc_txindex rpc_spentindex; do
+          for script in rpc_rawtransaction rpc_txindex rpc_spentindex feature_assets_reorg wallet_reorgsrestore rpc_invalidateblock wallet_importprunedfunds; do
             timeout --kill-after=30s 10m python3 "test/functional/$script.py" --tmpdir="$root/$script" 2>&1 | tee "$EVIDENCE/$script.log"
           done
           rm test/functional/rawtransaction_latency_probe.py
