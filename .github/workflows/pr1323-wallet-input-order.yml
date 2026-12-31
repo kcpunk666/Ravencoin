@@ -1,0 +1,135 @@
+name: PR 1323 wallet transaction input order independent A/B
+on:
+  push:
+    branches: [investigate/pr1323-wallet-input-order]
+    paths:
+      - '.github/workflows/pr1323-wallet-input-order.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr1323-wallet-input-order-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: develop
+            repo: RavenProject/Ravencoin
+            revision: 22549129888d02e0e08fcdb9f96f3c699167e774
+          - lane: candidate
+            repo: Tabakkui/Ravencoin
+            revision: 02f9e73d58fdbc66491b7c97ddbd995ed692b5cd
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/pr1323-wallet-input-order-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: bf043102d702dc39468c24c54e76dbd92282c93d
+          persist-credentials: false
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          repository: Tabakkui/Ravencoin
+          ref: 02f9e73d58fdbc66491b7c97ddbd995ed692b5cd
+          persist-credentials: false
+          path: author
+          sparse-checkout: test/functional/wallet_create_tx.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Run author's wallet regression and independent mixed-input signing check
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          export PYTHONPATH="$PWD/test/functional"
+          root="$(mktemp -d "$RUNNER_TEMP/wallet-inputs.XXXXXX")"
+          failed=0
+          if timeout --kill-after=30s 20m python3 ../author/test/functional/wallet_create_tx.py --tmpdir="$root/author" 2>&1 | tee "$EVIDENCE/author.log"; then
+            echo "RESULT author PASS"
+          else
+            echo "RESULT author FAIL"
+            failed=1
+          fi
+          if timeout --kill-after=30s 15m python3 ../probe/qa-local/mixed_input_signing.py --tmpdir="$root/mixed" 2>&1 | tee "$EVIDENCE/mixed.log"; then
+            echo "RESULT mixed PASS"
+          else
+            echo "RESULT mixed FAIL"
+            failed=1
+          fi
+          exit "$failed"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr1323-wallet-input-order-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/pr1323-wallet-input-order-evidence
+          retention-days: 30
+          if-no-files-found: warn
