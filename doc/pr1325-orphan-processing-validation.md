@@ -18,4 +18,23 @@ The baseline failure was specifically at the assertion that the second peer's pi
 - [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53016977574/job/164160466625), [artifact 18351496950](https://github.com/kcpunk666/Ravencoin/actions/runs/53016977574/artifacts/18351496950).
 - [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53016977574/job/164160466324), [artifact 18352711151](https://github.com/kcpunk666/Ravencoin/actions/runs/53016977574/artifacts/18352711151).
 
-Ubuntu 22.04, pinned dependency harness 73069cb1bf075fb04322edba451c9805ce420baa, Python 3.11, disposable local regtest nodes only. No production network, mainnet funds, Windows, macOS, GUI, full C++ unit suite or extended functional suite. Artifact retention 30 days. The first result supports the change in this fixture, not universal latency guarantees. The final assertion does not establish that the ping occurred after the first orphan acceptance; log ordering and repeatability will be checked separately without modifying targets. No existing PRs or master modified.
+Ubuntu 22.04, pinned dependency harness 73069cb1bf075fb04322edba451c9805ce420baa, Python 3.11, disposable local regtest nodes only. No production network, mainnet funds, Windows, macOS, GUI, full C++ unit suite or extended functional suite. Artifact retention 30 days. The first result supports the change in this fixture, not universal latency guarantees. The initial final assertion alone does not establish that the ping occurred after the first orphan acceptance.
+
+## Repeated local validation
+
+[Run 53019958516](https://github.com/kcpunk666/Ravencoin/actions/runs/53019958516), same exact target revisions. The original author's test was copied to a temporary location and instrumented only to log the first acceptance, second peer ping, and last acceptance positions before its original final assertion. Original workload/assertions and target source were unchanged.
+
+| Metric | Master | Candidate |
+| --- | --- | --- |
+| Original test passed | 0/15 | 15/15 |
+| Second peer ping processed before first acceptance | 0/15 | 0/15 |
+| Second peer ping processed between first and last acceptance | 0/15 | 15/15 |
+| Second peer ping processed after last acceptance | 15/15 | 0/15 |
+| Mempool acceptance and prerequisite assertions | 15/15 | 15/15 |
+
+Every baseline failure was at the original final ordering assertion; every candidate trial passed. All planned trials completed and both exact-source checks and builds passed. The initial uninstrumented candidate direct test and the 96/96 basic functional suite are separate supporting results. Log order is not elapsed time or a measurement of live network latency; the two CI lanes were separate runners, not a same-runner crossover.
+
+- [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53019958516/job/164170445694), [artifact 18352214405](https://github.com/kcpunk666/Ravencoin/actions/runs/53019958516/artifacts/18352214405).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53019958516/job/164170445291), [artifact 18352597926](https://github.com/kcpunk666/Ravencoin/actions/runs/53019958516/artifacts/18352597926).
+
+Recommendation: independent evidence supports the proposed change in this bounded regtest fixture. No production changes proposed; no claim of comprehensive denial-of-service resilience, arbitrary throughput or latency improvement, other dependency profiles or platforms. No existing PRs or master modified.
