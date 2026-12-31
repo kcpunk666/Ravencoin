@@ -105,11 +105,20 @@ class RawTransactionLatency(RavenTestFramework):
         plain.generate(1)
         self.sync_all()
         assert_equal(len(indexed.getrawtransaction(fanout_txid, True)["vout"]), count)
+        # A many-input transaction requires more fee than the one-input
+        # setup transactions. Budget for up to 4 kB at the stricter node's
+        # advertised relay rate, and verify the signed size before broadcast.
+        relay_rate = max(node.getnetworkinfo()["relayfee"] for node in (plain, indexed))
+        consolidation_fee = max(Decimal("0.01"), relay_rate * Decimal(4))
         consolidate = plain.createrawtransaction(
             [{"txid": fanout_txid, "vout": n} for n in range(count - 1)],
-            {plain.getnewaddress(): value * (count - 1) - Decimal("0.01")})
+            {plain.getnewaddress(): value * (count - 1) - consolidation_fee})
         signed_consolidate = plain.signrawtransaction(consolidate)
         assert_equal(signed_consolidate["complete"], True)
+        signed_bytes = len(signed_consolidate["hex"]) // 2
+        assert consolidation_fee * 1000 >= relay_rate * signed_bytes
+        self.log.info("Consolidation fixture: bytes=%d relay_rate=%s fee=%s",
+                      signed_bytes, relay_rate, consolidation_fee)
         plain.sendrawtransaction(signed_consolidate["hex"])
         plain.generate(1)
         self.sync_all()
