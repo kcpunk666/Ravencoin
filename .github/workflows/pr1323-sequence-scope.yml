@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kcpunk666/Ravencoin
-          ref: 2b4614dc36b7b7cdec939f72271c2be986f39215
+          ref: 9db09ab01d122331ae9c24a4bb44259e4ce6d39e
           persist-credentials: false
           path: probe
       - uses: actions/checkout@v4
