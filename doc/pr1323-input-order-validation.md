@@ -21,6 +21,27 @@ Corrected independent test 2b4614dc36b7b7cdec939f72271c2be986f39215 synchronizes
 - [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/53009842040/job/164136612645), [artifact 18348377074](https://github.com/kcpunk666/Ravencoin/actions/runs/53009842040/artifacts/18348377074).
 - [Corrected candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53009842040/job/164136613011), [artifact 18347878202](https://github.com/kcpunk666/Ravencoin/actions/runs/53009842040/artifacts/18347878202).
 
-Probe 9db09ab01d122331ae9c24a4bb44259e4ce6d39e fixes the owner-token expectation and adds an explicit sequence-value check. No further candidate source modifications. Rerun pending.
+Probe 9db09ab01d122331ae9c24a4bb44259e4ce6d39e fixes the owner-token expectation and adds an explicit sequence-value check. No further candidate source modifications.
+
+## Final validation
+
+[Run 53012494241](https://github.com/kcpunk666/Ravencoin/actions/runs/53012494241).
+
+| Check | Develop | Scope-fix candidate |
+| --- | --- | --- |
+| Native wallet-enabled daemon, CLI, hashing helper | PASS | PASS |
+| Author's wallet_create_tx.py | FAIL (deterministic order assertion) | PASS |
+| Independent mixed-asset signing | PASS | PASS |
+| Standard basic functional suite | Not rerun | 95/95 PASS, 0 skipped |
+| Exact source integrity | PASS | PASS |
+
+Both mixed-signing runs used five inputs (four confirmed asset receipts plus a native fee input); verified unchanged sequence, positive fee paid, mined confirmation, balances 5/95 and retained ownership token. The author regression reproduced deterministic ordering on develop; the corrected candidate passed all checks, including fee-policy cases. The candidate's basic suite includes wallet_create_tx.py and took 698 seconds wall time (676 accumulated). No intermittent failure in the final candidate run. The earlier fixture failures remain transparently documented above.
+
+- [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/53012494241/job/164145524133), [artifact 18349852471](https://github.com/kcpunk666/Ravencoin/actions/runs/53012494241/artifacts/18349852471).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53012494241/job/164145523829), [artifact 18349968931](https://github.com/kcpunk666/Ravencoin/actions/runs/53012494241/artifacts/18349968931).
+
+## Recommendation for author
+
+The independently validated minimal compile correction is [d6479af](https://github.com/kcpunk666/Ravencoin/commit/d6479af91dd86ad408947ffe7cb5818304fd1db5), directly atop the original PR head. It can be reviewed as a single commit. The results support input-order randomization in the author's fixture and correct mixed-input signing in our fixture; they do not establish privacy against all fingerprinting techniques or exhaustive signing coverage. No extended functional or full C++ unit suite claimed. Existing Python SyntaxWarnings were not suppressed; direct tests warmed the Python module cache before the full suite. Artifacts expire after 30 days. No existing PR changed or commented on.
 
 Ubuntu 22.04, pinned dependency harness 73069cb1bf075fb04322edba451c9805ce420baa, Python 3.11, isolated regtest only; no mainnet wallet or funds. No Windows, GUI, macOS, or comprehensive privacy claim. The original PR is not modified or commented on.
