@@ -146,6 +146,35 @@ class RawTransactionLatency(RavenTestFramework):
         self.lookup(plain, "restarted_fully_spent", txid, False, False)
         self.lookup(indexed, "restarted_absent", missing, False, False)
         self.lookup(plain, "restarted_absent", missing, False, False)
+        # Exercise a persisted backing-view key shadowed by a spent cache
+        # entry, then restore it by invalidating that block on both nodes.
+        last = count - 1
+        final_spend = plain.createrawtransaction(
+            [{"txid": fanout_txid, "vout": last}],
+            {plain.getnewaddress(): value - Decimal("0.01")})
+        signed_final = plain.signrawtransaction(final_spend)
+        assert_equal(signed_final["complete"], True)
+        plain.sendrawtransaction(signed_final["hex"])
+        block = plain.generate(1)[0]
+        self.sync_all()
+        assert_equal(plain.gettxout(fanout_txid, last, False), None)
+        self.lookup(plain, "spent_persisted_output", fanout_txid, False, False)
+        self.lookup(indexed, "spent_persisted_output", fanout_txid, False, True)
+        for node in (plain, indexed):
+            node.invalidateblock(block)
+        self.sync_all()
+        assert_equal(plain.getbestblockhash(), tip)
+        for node in (plain, indexed):
+            assert_equal(node.gettxout(fanout_txid, last, False)["value"], value)
+        a = self.lookup(plain, "reorg_restored_output", fanout_txid, False, True)
+        b = self.lookup(indexed, "reorg_restored_output", fanout_txid, False, True)
+        assert_equal(a, b)
+        for node in (plain, indexed):
+            node.reconsiderblock(block)
+        self.sync_all()
+        assert_equal(plain.getbestblockhash(), block)
+        assert_equal(plain.gettxout(fanout_txid, last, False), None)
+        self.lookup(plain, "reorg_reapplied_spend", fanout_txid, False, False)
         self.log.info("LOOKUP_DIAGNOSTICS_COMPLETE")
 
 
