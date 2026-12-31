@@ -5,8 +5,10 @@ from test_framework.test_framework import RavenTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 COIN = 100000000
-QTY = 10000000000
+QTY = 9000000001
 DELTA = QTY * COIN
+SIGNED_CROSSING = ((1 << 63) - 1) // DELTA + 1
+UNSIGNED_CROSSING = ((1 << 64) - 1) // DELTA + 1
 ASSET = "RECEIVED_OVERFLOW_TEST"
 
 
@@ -50,24 +52,24 @@ class ReceivedOverflowTest(RavenTestFramework):
                           receipts, balance, actual["received"])
 
         check(1, DELTA)
-        for receipts in range(2, 20 if lane == "candidate" else 11):
+        for receipts in range(2, (UNSIGNED_CROSSING if lane == "candidate" else SIGNED_CROSSING) + 1):
             node.transfer(ASSET, QTY, b)
             node.generate(1)
             check(receipts - 1, 0)
             node.transfer(ASSET, QTY, a)
             last = node.generate(1)[0]
-            if lane == "develop" and receipts == 10:
+            if lane == "develop" and receipts == SIGNED_CROSSING:
                 actual = row()
                 assert_equal(actual["balance"], DELTA)
                 assert actual["received"] != receipts * DELTA, actual
                 self.log.info("BASELINE_OVERFLOW observed=%s expected=%d",
                               actual["received"], receipts * DELTA)
-            elif receipts == 19:
+            elif receipts == UNSIGNED_CROSSING:
                 assert_raises_rpc_error(-1, "Address received amount exceeds uint64 range",
                                         node.getaddressbalance, query, True)
                 self.log.info("UNSIGNED_LIMIT_REJECTED expected=%d", receipts * DELTA)
                 node.invalidateblock(last)
-                check(18, 0)
+                check(UNSIGNED_CROSSING - 1, 0)
                 node.reconsiderblock(last)
                 assert_raises_rpc_error(-1, "Address received amount exceeds uint64 range",
                                         node.getaddressbalance, query, True)
