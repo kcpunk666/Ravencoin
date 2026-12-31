@@ -1,4 +1,4 @@
-name: Asset snapshot purge A/B validation
+name: Asset snapshot purge final validation
 on:
   push:
     branches: [investigate/asset-snapshot-purge]
@@ -20,12 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: master
-            repo: RavenProject/Ravencoin
-            revision: 6d48ae0175b10283248146ae3080e2ba70966739
           - lane: candidate
             repo: kcpunk666/Ravencoin
-            revision: 87f9f1dfe984a962fdef74bc164cd1dc7f92a9a6
+            revision: 88bf4d9832c3f7e80a7380cf293d41235590d428
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/asset-snapshot-purge-evidence
@@ -47,12 +44,6 @@ jobs:
           fetch-depth: 3
           persist-credentials: false
           path: target
-      - uses: actions/checkout@v4
-        with:
-          repository: kcpunk666/Ravencoin
-          ref: ecfc5844d2d2ae2a4df77542bb78eec438b460f2
-          persist-credentials: false
-          path: probe
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -87,16 +78,16 @@ jobs:
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
           test -x src/test/test_raven_hash
-      - name: Run focused snapshot purge probe
+      - name: Run checked-in snapshot purge regression
         working-directory: target
         run: |
           set -euo pipefail
           ulimit -c 0
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
-          export PYTHONPATH="$PWD/test/functional"
+          test -x test/functional/rpc_snapshot_purge.py
           root="$(mktemp -d "$RUNNER_TEMP/snapshot-purge.XXXXXX")"
-          timeout --kill-after=30s 15m python3 ../probe/qa-local/snapshot_purge_probe.py --tmpdir="$root/datadir" 2>&1 | tee "$EVIDENCE/probe.log"
-      - name: Run existing asset and reward regressions
+          timeout --kill-after=30s 15m python3 test/functional/rpc_snapshot_purge.py --tmpdir="$root/datadir" 2>&1 | tee "$EVIDENCE/probe.log"
+      - name: Run full basic functional suite
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: target
         run: |
@@ -104,16 +95,7 @@ jobs:
           ulimit -c 0
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
           root="$(mktemp -d "$RUNNER_TEMP/snapshot-regression.XXXXXX")"
-          failed=0
-          for script in feature_rewards feature_assets; do
-            if timeout --kill-after=30s 35m python3 "test/functional/$script.py" --tmpdir="$root/$script" 2>&1 | tee "$EVIDENCE/$script.log"; then
-              echo "$script PASS"
-            else
-              echo "$script FAIL"
-              failed=1
-            fi
-          done
-          exit "$failed"
+          timeout --kill-after=30s 130m python3 test/functional/test_runner.py --jobs=1 --tmpdirprefix="$root" --quiet 2>&1 | tee "$EVIDENCE/functional.log"
       - name: Verify exact source unchanged
         if: ${{ always() && steps.build.outcome == 'success' }}
         working-directory: target
