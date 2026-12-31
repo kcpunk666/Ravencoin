@@ -1,0 +1,132 @@
+name: Asset RPC named argument A/B validation
+on:
+  push:
+    branches: [investigate/asset-rpc-named-arguments]
+    paths:
+      - '.github/workflows/asset-rpc-named-arguments.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: asset-rpc-named-arguments-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: master
+            repo: RavenProject/Ravencoin
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+          - lane: candidate
+            repo: kcpunk666/Ravencoin
+            revision: fbd5b55c1cfe1dd108e1469040524e2fbce6773e
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/asset-rpc-named-arguments-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      VALIDATION_LANE: ${{ matrix.lane }}
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 21e0f32707dd16191002175dc1f85554f969a16e
+          persist-credentials: false
+          path: probe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven_hash
+      - name: Run focused named RPC probe on isolated regtest
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          export PYTHONPATH="$PWD/test/functional"
+          root="$(mktemp -d "$RUNNER_TEMP/asset-named-probe.XXXXXX")"
+          timeout --kill-after=30s 15m python3 ../probe/qa-local/asset_named_arguments_probe.py --tmpdir="$root/datadir" 2>&1 | tee "$EVIDENCE/probe.log"
+      - name: Run unmodified asset and restricted asset regression tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/asset-named-regression.XXXXXX")"
+          failed=0
+          for script in feature_assets feature_restricted_assets feature_listmyassets rpc_assettransfer; do
+            if timeout --kill-after=30s 25m python3 "test/functional/$script.py" --tmpdir="$root/$script" 2>&1 | tee "$EVIDENCE/$script.log"; then
+              echo "$script PASS"
+            else
+              echo "$script FAIL"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain test evidence (no wallets or node datadirs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-rpc-named-arguments-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/asset-rpc-named-arguments-evidence
+          retention-days: 30
+          if-no-files-found: warn
