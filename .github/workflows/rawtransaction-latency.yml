@@ -1,4 +1,4 @@
-name: Raw transaction lookup candidate A B
+name: Raw transaction lookup unit and regression comparison
 on:
   push:
     branches: [investigate/rawtransaction-latency]
@@ -27,7 +27,7 @@ jobs:
           - lane: candidate
             event: pinned
             repo: kcpunk666/Ravencoin
-            revision: 993b225e002903737c1fc496c88cec2891e95a7c
+            revision: bd7d6fe5d156c201df17d930fdeaf192832d1bc3
     env:
       JOBS: '4'
       EVIDENCE: ${{ github.workspace }}/rawtransaction-latency-evidence
@@ -88,6 +88,20 @@ jobs:
           set -euo pipefail
           make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
           test -x src/test/test_raven_hash
+      - name: Build unit test binary
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
+          test -x src/test/test_raven
+      - name: Run coins and database unit suites
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          for suite in coins_tests dbwrapper_tests; do
+            timeout --kill-after=30s 15m src/test/test_raven --run_test="$suite" --log_level=test_suite 2>&1 | tee "$EVIDENCE/$suite.log"
+          done
       - name: Run bounded regtest latency diagnostic and baseline regression
         working-directory: target
         run: |
