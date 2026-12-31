@@ -19,4 +19,25 @@ Both lanes built native wallet-enabled ravend and raven-cli and the functional h
 
 Ubuntu 22.04, pinned dependencies (harness 73069cb1bf075fb04322edba451c9805ce420baa), Python 3.11. Existing literal identity SyntaxWarnings were visible, not suppressed. Linux headless isolated regtest only. No real wallet, seed, mainnet funds, GUI, Windows, macOS, long-chain rescan performance, or pruning testing. Artifacts retained 30 days; no wallet/datadir uploads.
 
-This confirms the reported recovery failure and candidate behavior for these fixtures; it does not prove every historical wallet issue (including issue #1251) has the same root cause. Full basic regression comparison and unrelated/wrong-extension controls pending. No changes or comments to the author's PR.
+This confirms the reported recovery failure and candidate behavior for these fixtures; it does not prove every historical wallet issue (including issue #1251) has the same root cause. ## Extended A/B validation
+
+[Run 52989566098](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098), same exact target revisions. Control fixture fb17cc97f88898a488ae9b17eb2041344b85a7fe.
+
+| Scenario | Develop | PR candidate |
+| --- | --- | --- |
+| Incorrect mnemonic extension (foreign address, zero balance, restart) | PASS | PASS |
+| Missing mnemonic extension | PASS | PASS |
+| Newly generated unrelated wallet | PASS | PASS |
+| Basic functional suite (jobs=1) | 94/95 | 95/95 |
+
+Both builds, hashing helper, and source integrity passed. Develop's only functional suite failure was feature_shutdown.py: main test reported success but its background waitfornewblock thread received RemoteDisconnected followed by ConnectionRefusedError; stderr made the runner mark the test failed. This matches the known pre-existing RPC shutdown failure class addressed separately by PR #1333. Candidate passed that test in this run; no causal improvement attributable to PR #1319 is claimed.
+
+The candidate runner warned that wallet_mnemonic_rescan.py is not registered in its test list. It was independently run and passed in the initial A/B; recommend adding it to BASE_SCRIPTS before merge. The default suite count of 95 does not include that direct test. Both lanes had the same pre-existing Python 3.11 SyntaxWarnings when running the direct controls before the suite. No warnings suppressed.
+
+Runner wall time: develop 823 s, candidate 810 s; this single pair is not a performance comparison.
+
+- [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/job/164068453380), [artifact 18340549591](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/artifacts/18340549591).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/job/164068453180), [artifact 18340619143](https://github.com/kcpunk666/Ravencoin/actions/runs/52989566098/artifacts/18340619143).
+
+No changes or comments to the author's PR. Native RVN recovery and wallet isolation evidence are complete for these fixtures. Asset recovery, spending after restore, GUI and other platforms remain unverified.
+
