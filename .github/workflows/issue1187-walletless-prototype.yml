@@ -1,0 +1,164 @@
+name: Issue 1187 wallet-disabled prototype build
+on:
+  push:
+    branches: [investigate/issue1187-walletless-build]
+    paths:
+      - '.github/workflows/issue1187-walletless-prototype.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: prototype-master
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
+    env:
+      JOBS: '4'
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+      TARGET_SHA: ${{ matrix.revision }}
+      EVIDENCE: ${{ github.workspace }}/walletless-prototype-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: RavenProject/Ravencoin
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: d740ce3d1b0e9d74e9f9bbbb9df8f1ccb566ed33
+          persist-credentials: false
+          path: prototype
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and clean dependency environment
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+          if printf '#include <db_cxx.h>\n' | g++ -E -x c++ - >/dev/null 2>&1; then
+            echo 'Unexpected system Berkeley DB C++ header; baseline would be invalid'
+            exit 1
+          fi
+          echo 'No system Berkeley DB C++ header visible to compiler'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Apply bounded prototype to disposable checkout
+        working-directory: target
+        run: |
+          set -euo pipefail
+          python3 ../prototype/.github/scripts/issue1187-walletless-prototype.py
+          git diff --check
+          git diff --stat | tee "$EVIDENCE/patch-stat.log"
+          git diff --binary >"$EVIDENCE/candidate.patch"
+          test -s "$EVIDENCE/candidate.patch"
+      - name: Prepare pinned walletless build wrapper (temporary prototype)
+        working-directory: target
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/walletless-build.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          s = Path('../harness/.github/scripts/rpc-shutdown-stress-build.sh').read_text()
+          replacements = [
+              ('NO_QT=1 NO_UPNP=1 SOURCES_PATH=', 'NO_QT=1 NO_UPNP=1 NO_WALLET=1 SOURCES_PATH='),
+              ('test -f "$prefix/share/config.site"', 'test -f "$prefix/share/config.site"\n  test ! -e "$prefix/include/db_cxx.h"\n  echo "NO_BERKELEY_DB_HEADER_IN_PREFIX"'),
+              ('./configure --prefix="$prefix" --without-gui --without-miniupnpc', './configure --prefix="$prefix" --disable-wallet --without-gui --without-miniupnpc'),
+              ("for opt in ('ENABLE_RAVEND', 'ENABLE_UTILS', 'ENABLE_WALLET'):", "for opt in ('ENABLE_RAVEND', 'ENABLE_UTILS'):"),
+              ("    assert c['components'].getboolean(opt), opt", "    assert c['components'].getboolean(opt), opt\nassert not c['components'].getboolean('ENABLE_WALLET'), 'wallet not disabled'\nprint('WALLET_DISABLED_CONFIRMED')"),
+              ('make -C src -j"$JOBS" ravend raven-cli', 'make -k -C src -j"$JOBS" ravend raven-cli raven-tx'),
+              ('git diff --exit-code HEAD -- src test configure.ac', 'git diff --check'),
+          ]
+          for old, new in replacements:
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          Path(sys.argv[1]).write_text(s)
+          PY
+          cp "$RUNNER_TEMP/walletless-build.sh" "$EVIDENCE/build-wrapper.sh"
+      - name: Build daemon, CLI and raw transaction utility without wallet or BDB
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/walletless-build.sh" 2>&1 | tee "$EVIDENCE/build.log"
+          test -x src/raven-tx
+      - name: Wallet-disabled regtest startup and RPC smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/walletless-node.XXXXXX")"
+          cli=( "$PWD/src/raven-cli" -regtest "-datadir=$root" )
+          trap '"${cli[@]}" stop >/dev/null 2>&1 || true' EXIT
+          src/ravend -regtest -datadir="$root" -connect=0 -listen=0 -dnsseed=0 -daemon
+          timeout 90s "${cli[@]}" -rpcwait getblockchaininfo | tee "$EVIDENCE/blockchain.json"
+          python3 - "$EVIDENCE/blockchain.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d['chain'] == 'regtest' and d['blocks'] == 0
+          PY
+          "${cli[@]}" getnetworkinfo | tee "$EVIDENCE/network.json"
+          if "${cli[@]}" getwalletinfo >"$EVIDENCE/wallet-rpc.log" 2>&1; then
+            echo 'Wallet RPC unexpectedly available'; exit 1
+          fi
+          cat "$EVIDENCE/wallet-rpc.log"
+          grep -q -- '-32601' "$EVIDENCE/wallet-rpc.log"
+          test -z "$(find "$root" -name wallet.dat -print -quit)"
+          "${cli[@]}" stop
+          echo WALLETLESS_RPC_SMOKE_PASS
+      - name: Build and run wallet-disabled native Raven unit suite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          make -C src -j"$JOBS" test/test_raven 2>&1 | tee "$EVIDENCE/unit-build.log"
+          timeout --kill-after=30s 25m src/test/test_raven --log_level=message 2>&1 | tee "$EVIDENCE/unit.log"
+      - name: Verify tracked source and capture diagnostic summary
+        if: always()
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --check
+          git diff --binary > "$RUNNER_TEMP/final.patch"
+          cmp "$EVIDENCE/candidate.patch" "$RUNNER_TEMP/final.patch"
+          if [ -f config.log ]; then
+            grep -E '^BDB_(CFLAGS|LIBS)=|^ENABLE_WALLET' config.log | tee "$EVIDENCE/wallet-config.log" || true
+          fi
+          if [ -f "$EVIDENCE/build.log" ]; then
+            grep -E 'NO_BERKELEY_DB_HEADER_IN_PREFIX|WALLET_DISABLED_CONFIRMED|fatal error:|error:|undefined reference' "$EVIDENCE/build.log" | tail -100 | tee "$EVIDENCE/build-diagnostics.log" || true
+          fi
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walletless-prototype-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/walletless-prototype-evidence
+          retention-days: 30
+          if-no-files-found: warn
