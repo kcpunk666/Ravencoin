@@ -82,3 +82,9 @@ The walletless smoke verified cookie readiness, startup, getblockchaininfo at he
 The candidate was committed to fix/wallet-disabled-build as 105805e6d92a0eccc0504a4b2372581d78d5e00e, directly atop master 6d48ae0175b10283248146ae3080e2ba70966739. The source-only commit changes 13 files and excludes investigation workflows and scripts. Final verification runs independently on the exact commit in both wallet modes: https://github.com/kcpunk666/Ravencoin/actions/runs/53102068028 (workflow ddd0433a31c5091225b2e7663cf0b7393fe35ca9). Both lanes have already confirmed byte-for-byte equivalence with the tested prototype; builds and regression tests are still running at report time.
 
 Scope: Linux Ubuntu 22.04, isolated regtest, no real wallets or public-network testing. GUI, Windows, macOS and other toolchains remain unvalidated. Evidence artifacts have 30-day retention. No existing PRs or master changed.
+
+## Exact committed source: final results
+
+Final run 53102068028 completed. Both daemon/CLI builds, exact prototype equivalence and final tracked-source checks passed. Walletless: 313 native cases passed and all startup/RPC/mining smoke checks passed, with no Berkeley DB C++ header in system or depends prefix. Wallet-enabled: 326 native cases passed, all basic functional tests passed, and all five additional address-index repetitions passed. Artifacts uploaded for both lanes.
+
+Both jobs are marked failed solely because the separately attempted raven-tx link still fails; the clean master control in 53095827773 reproduces the same class of unresolved symbols. Issue #1187's missing-header blocker is addressed for ravend and raven-cli, not a claim that an unrestricted make of every binary succeeds. No upstream merge, Windows/macOS/GUI validation, or mainnet testing.
