@@ -63,6 +63,9 @@ wallet = Path('src/wallet/wallet.h')
 types = Path('src/assets/assettypes.h')
 w = wallet.read_text()
 a = types.read_text()
+# CTxDestination stores CKeyID by value; complete that type before the
+# variant is instantiated, independently of any wallet include order.
+a = replace_once(a, '#include "script/standard.h"\n', '#include "pubkey.h"\n#include "script/standard.h"\n')
 m = re.search(r'/\*\* RVN START \*/\n(struct CAssetOutputEntry\n\{.*?\n\};)\n/\*\* RVN END \*/\n', w, re.S)
 assert m is not None
 assert w.count(m.group(0)) == 1
