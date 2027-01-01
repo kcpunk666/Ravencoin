@@ -33,3 +33,11 @@ Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53081744460. Prototype 
 Script commit `b33548c92204bc22da05086dc94234e52310c075` moves the CAssetOutputEntry definition intact from wallet/wallet.h to the existing shared assets/assettypes.h (which wallet.h already includes), qualifies three existing make_pair calls, and matches only an actual preprocessor include when inserting configuration guards. No field or consensus rule change is intended.
 
 Verification run: https://github.com/kcpunk666/Ravencoin/actions/runs/53082659572, workflow commit `0a630986316fbb3269857b2b41f58639f961a51c`. Both wallet-disabled and wallet-enabled builds are queued on the same exact master base and prototype. Native unit checks in both, wallet-disabled startup/RPC smoke, and complete basic wallet-enabled functional suite will execute if builds succeed. These are experiments, not yet a validated fix or an upstream PR.
+
+## Version 2 results and version 3
+
+Both v2 lanes failed during C++ compilation, not configure. The primary diagnostic in each was incomplete CKeyID in boost::variant<CNoDestination, CKeyID, CScriptID>, instantiated from assets/assettypes.h:25 where the newly relocated CAssetOutputEntry contains a CTxDestination by value. The earlier wallet header supplied the complete type by transitive inclusion. The repeated Boost template diagnostics across translation units are consequences of that one dependency; runtime and unit steps were skipped. Prototype application and tracked-diff integrity passed.
+
+Version 3 explicitly includes pubkey.h (the defining header of CKeyID) before script/standard.h in assets/assettypes.h, without altering the structure. Script commit `f615a1303039e56e9a9816839b078150aeaf48bb`. The revised workflow separately builds raven-tx after the daemon/CLI so any utility-specific failure does not block runtime or unit verification, and adds a walletless generatetoaddress three-block regtest check.
+
+Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53089444746 (queued at report time), workflow `c70d4f9dcf8b4cc1612197756f255155543c47e1`. No successful candidate compilation yet, no upstream production changes or PR modifications.
