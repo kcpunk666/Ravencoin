@@ -41,3 +41,22 @@ Both v2 lanes failed during C++ compilation, not configure. The primary diagnost
 Version 3 explicitly includes pubkey.h (the defining header of CKeyID) before script/standard.h in assets/assettypes.h, without altering the structure. Script commit `f615a1303039e56e9a9816839b078150aeaf48bb`. The revised workflow separately builds raven-tx after the daemon/CLI so any utility-specific failure does not block runtime or unit verification, and adds a walletless generatetoaddress three-block regtest check.
 
 Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53089444746 (queued at report time), workflow `c70d4f9dcf8b4cc1612197756f255155543c47e1`. No successful candidate compilation yet, no upstream production changes or PR modifications.
+
+## Version 3 results
+
+| Check | Wallet-disabled prototype | Wallet-enabled prototype |
+|---|---:|---:|
+| Daemon and CLI build | pass | pass |
+| Native Raven unit tests | 313/313 | 326/326 |
+| raven-tx separate link | fail | fail |
+| Walletless startup/RPC smoke | not validated | n/a |
+| Basic functional tests | n/a | 93/95 |
+| Exact prototype diff integrity | pass | pass |
+
+The original missing BDB blocker is resolved for ravend and raven-cli in a clean wallet-disabled build. The wallet-enabled binaries also build. Both raven-tx attempts failed with unresolved asset and server-library symbols (and wallet symbols in the wallet-enabled lane); the baseline control is needed to establish whether this is independent of the prototype. Do not include a speculative raw utility fix in this change.
+
+Walletless RPC smoke stopped immediately because raven-cli could not find the authentication cookie before the daemon had initialized it. The test did not establish runtime success or a node failure. The follow-up waits explicitly for cookie readiness before RPC and retains the three-block walletless mining check.
+
+The wallet-enabled suite's wallet_backup.py test reported successful restoration and completion, but the runner marked it failed due to Python SyntaxWarning stderr during the first import of test_framework/util.py. rpc_addressindex.py failed at line 286, sendrawtransaction, with code -26 min relay fee not met. The cause of the latter is not established; both issues must be compared with an unmodified master control before regression conclusions. All other 93 basic scripts passed, including asset, restricted asset, reward and shutdown coverage.
+
+Follow-up run: https://github.com/kcpunk666/Ravencoin/actions/runs/53095827773, workflow `abaaff2a666162718f5d6a79aa3b3e54c94d4603`. Same v3 source prototype, with an exact clean wallet-enabled master control. Both wallet-enabled lanes warm Python modules before the original suite and repeat rpc_addressindex five times; the raw utility build remains separately recorded. No upstream changes. Linux regtest only.
