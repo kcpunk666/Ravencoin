@@ -17,3 +17,23 @@ Mempool unchanged immediately after each rejected issuance; mining another block
 Source inspection: construction serializes the string, including its length, into a script push. The verifier reader assumes a fixed offset. The shared reader and verifier checks are also used in transaction validation, including restricted issuance and reissuance. Do not change the shared parser or consensus limits based solely on these regtest results: accepting transactions rejected by old nodes could be consensus-incompatible. First characterize reissuance and wallet side effects; consider a narrowly scoped user-facing RPC preflight/error improvement rather than a protocol expansion.
 
 Limitations: Ubuntu 22.04, pinned legacy dependencies, Python 3.11, no GUI, no production wallets, no mainnet, no historical-chain replay or cross-platform tests. Logs only; artifacts retained for 30 days.
+
+## Reissuance and wallet-side effects
+
+[Reissue baseline run 53216573717](https://github.com/kcpunk666/Ravencoin/actions/runs/53216573717), same master/develop revisions, probe abcae84df468e42a17ac86e848e8724eb9c66182. Both jobs passed all observation and focused regression checks.
+
+| Stripped length | Reissue (both revisions) | Issuance (both revisions) |
+|---|---|---|
+| 4, 72–74 | Pass, peer round trip | Earlier baseline passed |
+| 75–79 | RPC -32600, misleading non-issued qualifier reason | RPC -4, empty reason |
+| 80 | RPC -32600, misleading over-80 reason | RPC -4, misleading over-80 reason |
+| 81 | RPC -8, length greater than 80 | RPC -8, length greater than 80 |
+
+All 12 rejected issuance calls at lengths 75–80 (six per revision) increased the test wallet transaction count by one. No immediately measured balance or mempool change. Rejected reissuance did not add a transaction record, but keypool size increased by one (also at 81); issuance at 75–80 also showed a one-key increase. This is a measured wallet-state side effect, not evidence of lost funds. Prior verifier and confirmed asset quantity remained unchanged after rejected reissuance. Omitted and explicitly disabled verifier-change controls passed even with unused long input. Each of the three focused regression scripts again passed on both revisions.
+
+- [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53216573717/job/164797279320), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53216573717/artifacts/18431054430).
+- [Develop job](https://github.com/kcpunk666/Ravencoin/actions/runs/53216573717/job/164797279584), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53216573717/artifacts/18431954099).
+
+## RPC-only prototype
+
+[Candidate cb8ff3f](https://github.com/kcpunk666/Ravencoin/commit/cb8ff3ffb8809bb9e72803a433660002d3e18a9a) on fix/rpc-verifier-preflight targets early rejection and correct help messages in issuerestrictedasset, reissuerestrictedasset (only when changing verifier), and isvalidverifierstring. It leaves shared script parsing, consensus validation, raw transaction creation, GUI, existing verifiers and the 80-character shared validator unchanged. It intentionally does not expand the usable length. The existing functional restricted assets script adds positive and negative boundaries, wallet state/mempool equality on rejects, peer state checks, and no-change controls. [Candidate CI](https://github.com/kcpunk666/Ravencoin/actions/runs/53219169505) queued; not yet validated. Full regression testing and compatibility review are required before submitting upstream.
