@@ -1,4 +1,4 @@
-name: Probe raven-tx archive dependencies and offline operations
+name: Probe raven-tx actual compiler link and offline operations
 on:
   push:
     branches: [investigate/raven-tx-link]
@@ -69,26 +69,60 @@ jobs:
         working-directory: target
         run: |
           set -euo pipefail
-          # All archive dependencies are built by ravend. Test portable repeated
-          # archive ordering before falling back to GNU-only linker grouping.
-          a='$(LIBRAVEN_COMMON) $(ravend_LDADD)'
-          b='$(LIBRAVEN_COMMON) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD)'
-          c='-Wl,--start-group $(LIBRAVEN_COMMON) $(ravend_LDADD) -Wl,--end-group'
-          for variant in a b c; do
+          # Capture the actual compiler command produced by libtool, including
+          # resolved .la dependencies. Its default deduplication defeated v1.
+          ldadd='$(LIBRAVEN_COMMON) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD)'
+          rm -f src/raven-tx
+          make -C src -j"$JOBS" V=1 raven-tx "raven_tx_LDADD=$ldadd" >"$EVIDENCE/libtool-default.log" 2>&1 || true
+          grep '^libtool: link:' "$EVIDENCE/libtool-default.log"
+          # Test libtool's duplicate preservation option if available.
+          if grep -q -- '--preserve-dup-deps' libtool; then
             rm -f src/raven-tx
-            if make -C src -j"$JOBS" V=1 raven-tx "raven_tx_LDADD=${!variant}" >"$EVIDENCE/link-$variant.log" 2>&1; then
-              test -x src/raven-tx
-              echo "LINK_PROBE_$variant PASS"
-              echo "$variant" >"$EVIDENCE/selected-variant.txt"
-              ls -l src/raven-tx src/ravend | tee "$EVIDENCE/binary-sizes.log"
-              ldd src/raven-tx | tee "$EVIDENCE/ldd.log"
-              break
+            if make -C src -j"$JOBS" V=1 raven-tx "raven_tx_LDADD=$ldadd" 'LIBTOOL=/bin/bash ../libtool --preserve-dup-deps' >"$EVIDENCE/libtool-preserve.log" 2>&1; then
+              echo libtool-preserve >"$EVIDENCE/selected-variant.txt"
             fi
-            echo "LINK_PROBE_$variant FAIL"
-            grep 'undefined reference' "$EVIDENCE/link-$variant.log" | head -30 || true
-          done
+            grep '^libtool: link:' "$EVIDENCE/libtool-preserve.log" || tail -20 "$EVIDENCE/libtool-preserve.log"
+          fi
+          # Direct compiler diagnostics only; no production build recipe change.
+          if [ ! -s "$EVIDENCE/selected-variant.txt" ]; then
+            python3 - <<'PY'
+          import os, pathlib, shlex, subprocess
+          evidence=pathlib.Path(os.environ['EVIDENCE'])
+          lines=(evidence/'libtool-default.log').read_text().splitlines()
+          line=next(l for l in reversed(lines) if l.startswith('libtool: link: '))
+          argv=shlex.split(line.removeprefix('libtool: link: '))
+          static=[a for a in argv if a.endswith('.a')]
+          assert 'libraven_server.a' in static and 'libraven_common.a' in static and 'libraven_wallet.a' in static
+          first=next(i for i,a in enumerate(argv) if a.endswith('.a'))
+          prefix=argv[:first]
+          rest=[a for a in argv[first:] if not a.endswith('.a')]
+          common='libraven_common.a'
+          server='libraven_server.a'
+          wallet='libraven_wallet.a'
+          ordered=[common,server,wallet]+[a for a in static if a not in (common,server,wallet)]
+          variants={
+              'direct-repeat': prefix+ordered*3+rest,
+              'direct-group': prefix+['-Wl,--start-group']+static+rest+['-Wl,--end-group'],
+          }
+          for name,cmd in variants.items():
+              pathlib.Path('src/raven-tx').unlink(missing_ok=True)
+              print('ACTUAL_COMPILER_COMMAND',shlex.join(cmd),flush=True)
+              with (evidence/(name+'.log')).open('w') as f:
+                  p=subprocess.run(cmd,cwd='src',stdout=f,stderr=subprocess.STDOUT,timeout=300)
+              print(name,'exit',p.returncode,flush=True)
+              if p.returncode==0:
+                  assert pathlib.Path('src/raven-tx').is_file()
+                  (evidence/'selected-variant.txt').write_text(name+'\n')
+                  break
+              print('\n'.join((evidence/(name+'.log')).read_text().splitlines()[-15:]),flush=True)
+          PY
+          fi
           test -s "$EVIDENCE/selected-variant.txt"
-      - name: Offline smoke and historical fixture diagnostics
+          test -x src/raven-tx
+          cat "$EVIDENCE/selected-variant.txt"
+          ls -l src/raven-tx src/ravend | tee "$EVIDENCE/binary-sizes.log"
+          ldd src/raven-tx | tee "$EVIDENCE/ldd.log"
+      - name: Offline smoke
         if: steps.probe.outcome == 'success'
         working-directory: target
         run: |
@@ -137,6 +171,12 @@ jobs:
           assert bad.returncode==1 and 'invalid transaction encoding' in bad.stderr
           print('OFFLINE_MALFORMED_INPUT_PASS')
           PY
+      - name: Historical fixture diagnostics even if smoke fails
+        if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
           # Do not claim the permanently skipped historical runner actually ran:
           # import it, call its individual test function directly, and collect all outcomes.
           python3 - <<'PY' | tee "$EVIDENCE/legacy-fixtures.log"
