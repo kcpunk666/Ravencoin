@@ -1,0 +1,95 @@
+name: Investigate optional raven-tx linker failure
+on:
+  push:
+    branches: [investigate/raven-tx-link]
+    paths: ['.github/workflows/raven-tx-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      JOBS: '4'
+      PROFILE: pinned
+      TARGET_SHA: 6d48ae0175b10283248146ae3080e2ba70966739
+      EVIDENCE: ${{ github.workspace }}/raven-tx-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: 6d48ae0175b10283248146ae3080e2ba70966739
+          persist-credentials: false
+          path: target
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare baseline
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+          cp "$GITHUB_WORKSPACE/harness/.github/scripts/pr1278-build.sh" "$RUNNER_TEMP/build-with-tx.sh"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ['RUNNER_TEMP']) / 'build-with-tx.sh'
+          s = p.read_text()
+          old = './configure --prefix="$prefix" --without-gui'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, './configure --prefix="$prefix" --with-tx --without-gui'))
+          PY
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build unmodified master with explicit --with-tx
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/build-with-tx.sh" 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E 'build raven-tx  = yes' "$EVIDENCE/build.log"
+          grep -E '^BUILD_RAVEN_TX_TRUE[[:space:]]*=' src/Makefile || true
+      - name: Capture exact link command and failure
+        if: steps.build.outcome == 'success'
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" V=1 raven-tx 2>&1 | tee "$EVIDENCE/raven-tx.log"
+          test -x src/raven-tx
+          src/raven-tx -help > "$EVIDENCE/help.log"
+      - name: Inspect unresolved archive dependencies
+        if: always()
+        working-directory: target
+        run: |
+          set -euo pipefail
+          if [ -f "$EVIDENCE/raven-tx.log" ]; then
+            grep 'undefined reference' "$EVIDENCE/raven-tx.log" | tee "$EVIDENCE/undefined.log" || true
+          fi
+          for f in src/libraven_common.a src/libraven_server.a src/libraven_wallet.a src/libraven_consensus.a src/libraven_util.a; do
+            if [ -f "$f" ]; then
+              nm -A -C --defined-only "$f" | grep -E ' T (AreAssetsDeployed|GetAssetData|GetMaxBlockWeight|AssetFromTransaction|CTransaction::IsNewAsset|CWallet::IsMine)\(' >> "$EVIDENCE/symbol-providers.log" || true
+            fi
+          done
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git rev-parse HEAD | tee "$EVIDENCE/source.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raven-tx-baseline-${{ github.run_id }}
+          path: ${{ github.workspace }}/raven-tx-evidence
+          retention-days: 30
+          if-no-files-found: warn
