@@ -60,3 +60,25 @@ Walletless RPC smoke stopped immediately because raven-cli could not find the au
 The wallet-enabled suite's wallet_backup.py test reported successful restoration and completion, but the runner marked it failed due to Python SyntaxWarning stderr during the first import of test_framework/util.py. rpc_addressindex.py failed at line 286, sendrawtransaction, with code -26 min relay fee not met. The cause of the latter is not established; both issues must be compared with an unmodified master control before regression conclusions. All other 93 basic scripts passed, including asset, restricted asset, reward and shutdown coverage.
 
 Follow-up run: https://github.com/kcpunk666/Ravencoin/actions/runs/53095827773, workflow `abaaff2a666162718f5d6a79aa3b3e54c94d4603`. Same v3 source prototype, with an exact clean wallet-enabled master control. Both wallet-enabled lanes warm Python modules before the original suite and repeat rpc_addressindex five times; the raw utility build remains separately recorded. No upstream changes. Linux regtest only.
+
+## Clean-master control and repeated testing
+
+Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53095827773
+
+| Check | Clean master, wallet enabled | v3, wallet enabled | v3, wallet disabled |
+|---|---:|---:|---:|
+| ravend and raven-cli build | pass | pass | pass |
+| Native unit suite | 326/326 | 326/326 | 313/313 |
+| Basic functional suite | 95/95 | 95/95 | n/a |
+| Address-index repetitions | 5/5 | 5/5 | n/a |
+| Walletless regtest RPC and mining | n/a | n/a | pass |
+| Separate raven-tx link | fail | fail | fail |
+| Source integrity and artifact upload | pass | pass | pass |
+
+The walletless smoke verified cookie readiness, startup, getblockchaininfo at height zero, getnetworkinfo, getwalletinfo method-not-found (-32601), three blocks mined via generatetoaddress, height three, and absence of wallet.dat. No prior functional failure reproduced in the warmed comparison; this does not prove either previous failure was impossible or establish the precise cause of the intermittent fee rejection. The standalone raven-tx linker failure also occurs on unmodified master. It remains a separate issue, so the run is not evidence of an entirely green build of every target.
+
+## Source-only candidate and final verification
+
+The candidate was committed to fix/wallet-disabled-build as 105805e6d92a0eccc0504a4b2372581d78d5e00e, directly atop master 6d48ae0175b10283248146ae3080e2ba70966739. The source-only commit changes 13 files and excludes investigation workflows and scripts. Final verification runs independently on the exact commit in both wallet modes: https://github.com/kcpunk666/Ravencoin/actions/runs/53102068028 (workflow ddd0433a31c5091225b2e7663cf0b7393fe35ca9). Both lanes have already confirmed byte-for-byte equivalence with the tested prototype; builds and regression tests are still running at report time.
+
+Scope: Linux Ubuntu 22.04, isolated regtest, no real wallets or public-network testing. GUI, Windows, macOS and other toolchains remain unvalidated. Evidence artifacts have 30-day retention. No existing PRs or master changed.
