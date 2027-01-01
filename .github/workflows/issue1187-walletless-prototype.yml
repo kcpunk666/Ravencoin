@@ -1,4 +1,4 @@
-name: Issue 1187 prototype v3 dual build verification
+name: Issue 1187 v3 controlled runtime and regression follow-up
 on:
   push:
     branches: [investigate/issue1187-walletless-build]
@@ -17,11 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - lane: baseline-wallet-enabled
+            wallet: enabled
+            patch: baseline
+            revision: 6d48ae0175b10283248146ae3080e2ba70966739
           - lane: walletless
             wallet: disabled
+            patch: prototype
             revision: 6d48ae0175b10283248146ae3080e2ba70966739
           - lane: wallet-enabled
             wallet: enabled
+            patch: prototype
             revision: 6d48ae0175b10283248146ae3080e2ba70966739
     env:
       JOBS: '4'
@@ -29,6 +35,7 @@ jobs:
       EVENT_VARIANT: pinned
       TARGET_SHA: ${{ matrix.revision }}
       WALLET_MODE: ${{ matrix.wallet }}
+      PATCH_MODE: ${{ matrix.patch }}
       EVIDENCE: ${{ github.workspace }}/walletless-prototype-evidence
     steps:
       - uses: actions/checkout@v4
@@ -78,11 +85,13 @@ jobs:
         working-directory: target
         run: |
           set -euo pipefail
-          python3 ../prototype/.github/scripts/issue1187-walletless-prototype.py
+          if [ "$PATCH_MODE" = prototype ]; then
+            python3 ../prototype/.github/scripts/issue1187-walletless-prototype.py
+          fi
           git diff --check
           git diff --stat | tee "$EVIDENCE/patch-stat.log"
           git diff --binary >"$EVIDENCE/candidate.patch"
-          test -s "$EVIDENCE/candidate.patch"
+          if [ "$PATCH_MODE" = prototype ]; then test -s "$EVIDENCE/candidate.patch"; else test ! -s "$EVIDENCE/candidate.patch"; fi
       - name: Prepare pinned walletless build wrapper (temporary prototype)
         working-directory: target
         run: |
@@ -129,7 +138,14 @@ jobs:
           root="$(mktemp -d "$RUNNER_TEMP/walletless-node.XXXXXX")"
           cli=( "$PWD/src/raven-cli" -regtest "-datadir=$root" )
           trap '"${cli[@]}" stop >/dev/null 2>&1 || true' EXIT
-          src/ravend -regtest -datadir="$root" -connect=0 -listen=0 -dnsseed=0 -daemon
+          src/ravend -regtest -datadir="$root" -connect=0 -listen=0 -dnsseed=0 -server=1 -daemon
+          # raven-cli exits before -rpcwait if the authentication cookie does
+          # not yet exist. Wait explicitly without reading or logging it.
+          for i in $(seq 1 120); do
+            if [ -s "$root/regtest/.cookie" ]; then break; fi
+            sleep 0.5
+          done
+          test -s "$root/regtest/.cookie"
           timeout 90s "${cli[@]}" -rpcwait getblockchaininfo | tee "$EVIDENCE/blockchain.json"
           python3 - "$EVIDENCE/blockchain.json" <<'PY'
           import json, sys
@@ -164,7 +180,30 @@ jobs:
           make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
           export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
           root="$(mktemp -d "$RUNNER_TEMP/wallet-enabled-functional.XXXXXX")"
+          warm="$(mktemp -d "$RUNNER_TEMP/wallet-enabled-warm.XXXXXX")"
+          timeout --kill-after=30s 5m python3 test/functional/p2p_leak_tx.py --tmpdir="$warm/test" 2>&1 | tee "$EVIDENCE/warm.log"
           timeout --kill-after=30s 100m python3 test/functional/test_runner.py --jobs=1 --tmpdirprefix="$root" --quiet 2>&1 | tee "$EVIDENCE/functional.log"
+      - name: Repeat address-index regression 5 times on each wallet-enabled revision
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.wallet == 'enabled' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/addressindex-repeat.XXXXXX")"
+          failed=0
+          for i in $(seq 1 5); do
+            mkdir -p "$root/$i"
+            if timeout --kill-after=10s 5m python3 test/functional/test_runner.py rpc_addressindex.py --jobs=1 --tmpdirprefix="$root/$i" --quiet >"$EVIDENCE/addressindex-$i.log" 2>&1; then
+              echo "ADDRESSINDEX iteration=$i PASS"
+            else
+              cat "$EVIDENCE/addressindex-$i.log"
+              echo "ADDRESSINDEX iteration=$i FAIL"
+              failed=$((failed+1))
+            fi
+          done
+          echo "ADDRESSINDEX failed=$failed total=5"
+          test "$failed" = 0
       - name: Verify tracked source and capture diagnostic summary
         if: always()
         working-directory: target
