@@ -25,7 +25,7 @@ for name in files:
     )
     assert count > 0, name
     # Make ENABLE_WALLET visible before evaluating any guarded include.
-    first_include = s.index('#include ')
+    first_include = re.search(r'(?m)^#include ', s).start()
     s = s[:first_include] + '#if defined(HAVE_CONFIG_H)\n#include "config/raven-config.h"\n#endif\n\n' + s[first_include:]
     if name == 'core_write.cpp':
         s = replace_once(s, '#include <iomanip>\n', '#include <iomanip>\n#include <cmath>\n')
@@ -50,4 +50,23 @@ for name in files:
                          '#endif // ENABLE_WALLET\n\nvoid RegisterRewardsRPCCommands(CRPCTable &t)\n{\n#ifdef ENABLE_WALLET')
         s = replace_once(s, '        t.appendCommand(commands[vcidx].name, &commands[vcidx]);\n}',
                          '        t.appendCommand(commands[vcidx].name, &commands[vcidx]);\n#endif\n}')
+    if name == 'consensus/tx_verify.cpp':
+        # These calls previously relied on transitive argument-dependent lookup.
+        s, count = re.subn(r'(?<!std::)\bmake_pair\(', 'std::make_pair(', s)
+        assert count == 3, count
     path.write_text(s)
+
+# The non-wallet asset parser and consensus code share this passive data type.
+# Move its definition intact to the common header that wallet.h already
+# includes; no field, layout, serialization or behavior changes.
+wallet = Path('src/wallet/wallet.h')
+types = Path('src/assets/assettypes.h')
+w = wallet.read_text()
+a = types.read_text()
+m = re.search(r'/\*\* RVN START \*/\n(struct CAssetOutputEntry\n\{.*?\n\};)\n/\*\* RVN END \*/\n', w, re.S)
+assert m is not None
+assert w.count(m.group(0)) == 1
+w = replace_once(w, m.group(0), '')
+a = replace_once(a, 'class CAssetsCache;\n', 'class CAssetsCache;\n\n' + m.group(1) + '\n')
+wallet.write_text(w)
+types.write_text(a)
