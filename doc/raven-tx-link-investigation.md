@@ -1,0 +1,9 @@
+# Optional raven-tx link investigation
+
+Separate follow-up to upstream [PR #1344](https://github.com/RavenProject/Ravencoin/pull/1344) and issue #1187. Clean master: 6d48ae0175b10283248146ae3080e2ba70966739.
+
+Previous runs 53095827773 and 53102068028 recorded standalone raven-tx link errors while ravend, raven-cli and scoped regression tests passed. Clean wallet-enabled master exhibited the same failure. In configure.ac, --with-tx is optional and defaults to no; earlier diagnostic runs explicitly requested the binary via make but did not configure --with-tx. The next experiment therefore uses the explicit option on the exact clean master commit, without modifying tracked build/source files.
+
+Initial source findings: src/Makefile.am links raven_tx against common/util/consensus/crypto/univalue/secp256k1, but server archive contains assets/assets.cpp, assets/assettypes.cpp, consensus/consensus.cpp and validation.cpp. Link logs show undefined references from coins.cpp and core_write.cpp to asset functions such as AreAssetsDeployed, GetAssetData, CAssetsCache methods and GetMaxBlockWeight; the wallet-enabled build also references wallet symbols. This suggests a dependency boundary issue: simply adding a library may introduce cyclic archive dependencies or unnecessarily pull node/wallet code into a standalone tool. Cause not yet proven with explicit --with-tx configuration.
+
+Workflow .github/workflows/raven-tx-baseline.yml at fc0637d4a857369b19a7e4236dd9d12cadb20d6d runs baseline, captures full verbose link command and selected symbol-provider evidence. No fix proposed yet; no existing PR, master, or fix branch edited. Next: inspect exact diagnostics; verify which dependencies are genuinely needed and how standalone tool behavior is intended, then consider a minimal isolated candidate and offline transaction regression tests. Linux-only for initial diagnosis.
