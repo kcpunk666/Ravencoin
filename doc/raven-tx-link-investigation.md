@@ -25,3 +25,13 @@ Run 53109684016: all three requested link variants failed; offline and historica
 ## Archive probe v2
 
 Workflow commit 52822ff609ac4c6a352ed66ff555f8da866a6ad8, run https://github.com/kcpunk666/Ravencoin/actions/runs/53161219245. Tries duplicate-preserving libtool option where available, otherwise extracts the actual compiler command from the link diagnostics and tests repeated archives and real GNU grouping directly. This isolates tooling, not a production solution; GNU grouping is Linux-specific and direct compiler invocation is diagnostic only. Runs the historical test cases separately even if the focused smoke fails. Exact clean-master source remains unchanged. No successful utility build or smoke results yet.
+
+## Archive probe v2 result
+
+Run 53161219245: the libtool --preserve-dup-deps option plus the repeated archive order successfully linked raven-tx without any source changes; direct compiler fallbacks were not needed. The output executable was 31,580,992 bytes versus 31,636,272 for ravend in this debug-free Linux configuration. This large size is a tradeoff of reusing server/wallet implementations, and further architectural separation may be preferable long-term. The focused smoke failed before invoking the utility due to Python's unavailable RIPEMD-160 algorithm, not an observed binary error.
+
+The 61 historical cases were individually executed: 38 passed and 23 failed. Some JSON fixtures explicitly expect Bitcoin address encodings (e.g., 1... instead of Ravencoin R...); some old transaction creation cases use Bitcoin addresses. These differences explain some failures but not necessarily all; do not treat the historical suite as passing or blindly regenerate fixtures. The standard runner remains a no-op.
+
+## Target-specific prototype v3
+
+Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53169032974 (workflow 823905f560b3ca0e51f761031d1cb6a6066c255b). Builds clean master first, applies a temporary one-file Makefile.am prototype using the successful archive order and per-target raven_tx_LIBTOOLFLAGS, then invokes normal make raven-tx, verifies the flag appears in the command and checks exact source diff integrity. This tests the build recipe, not an override or manually linked binary. The corrected offline test uses a known HASH160 for the public synthetic key (no unavailable Python digest), independently serialized tx and txid, verifies a synthetic legacy SIGHASH_ALL signature with OpenSSL, and decodes a manually serialized transfer asset script. Historical fixtures remain diagnostic. Tests pending; no production source branch or PR modification. Linux wallet-enabled only; wallet-disabled compatibility, clean utility-only builds, portability and minimizing dependencies remain open.
