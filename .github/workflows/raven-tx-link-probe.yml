@@ -1,0 +1,183 @@
+name: Probe raven-tx archive dependencies and offline operations
+on:
+  push:
+    branches: [investigate/raven-tx-link]
+    paths: ['.github/workflows/raven-tx-link-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      JOBS: '4'
+      PROFILE: pinned
+      TARGET_SHA: 6d48ae0175b10283248146ae3080e2ba70966739
+      EVIDENCE: ${{ github.workspace }}/raven-tx-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: 6d48ae0175b10283248146ae3080e2ba70966739
+          persist-credentials: false
+          path: target
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare baseline
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+          cp "$GITHUB_WORKSPACE/harness/.github/scripts/pr1278-build.sh" "$RUNNER_TEMP/build-with-tx.sh"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path(os.environ['RUNNER_TEMP']) / 'build-with-tx.sh'
+          s = p.read_text()
+          old = './configure --prefix="$prefix" --without-gui'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, './configure --prefix="$prefix" --with-tx --without-gui'))
+          PY
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build unmodified master with explicit --with-tx
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/build-with-tx.sh" 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E 'build raven-tx  = yes' "$EVIDENCE/build.log"
+          grep -E '^BUILD_RAVEN_TX_TRUE[[:space:]]*=' src/Makefile || true
+      - name: Compare archive order without changing any source
+        id: probe
+        if: steps.build.outcome == 'success'
+        working-directory: target
+        run: |
+          set -euo pipefail
+          # All archive dependencies are built by ravend. Test portable repeated
+          # archive ordering before falling back to GNU-only linker grouping.
+          a='$(LIBRAVEN_COMMON) $(ravend_LDADD)'
+          b='$(LIBRAVEN_COMMON) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD) $(LIBRAVEN_SERVER) $(LIBRAVEN_WALLET) $(ravend_LDADD)'
+          c='-Wl,--start-group $(LIBRAVEN_COMMON) $(ravend_LDADD) -Wl,--end-group'
+          for variant in a b c; do
+            rm -f src/raven-tx
+            if make -C src -j"$JOBS" V=1 raven-tx "raven_tx_LDADD=${!variant}" >"$EVIDENCE/link-$variant.log" 2>&1; then
+              test -x src/raven-tx
+              echo "LINK_PROBE_$variant PASS"
+              echo "$variant" >"$EVIDENCE/selected-variant.txt"
+              ls -l src/raven-tx src/ravend | tee "$EVIDENCE/binary-sizes.log"
+              ldd src/raven-tx | tee "$EVIDENCE/ldd.log"
+              break
+            fi
+            echo "LINK_PROBE_$variant FAIL"
+            grep 'undefined reference' "$EVIDENCE/link-$variant.log" | head -30 || true
+          done
+          test -s "$EVIDENCE/selected-variant.txt"
+      - name: Offline smoke and historical fixture diagnostics
+        if: steps.probe.outcome == 'success'
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 - <<'PY' | tee "$EVIDENCE/offline-smoke.log"
+          import subprocess, json, hashlib, struct
+          from pathlib import Path
+          tx = str(Path('src/raven-tx').resolve())
+          def call(*args):
+              p = subprocess.run([tx, '-regtest', *args], capture_output=True, text=True, timeout=20)
+              assert p.returncode == 0, (args[0], p.returncode, p.stderr)
+              return p.stdout.strip()
+          def base58check(payload):
+              n = int.from_bytes(payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4], 'big')
+              alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+              out = ''
+              while n:
+                  n, r = divmod(n, 58)
+                  out = alphabet[r] + out
+              return out
+          pubkey = bytes.fromhex('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+          h160 = hashlib.new('ripemd160', hashlib.sha256(pubkey).digest()).digest()
+          addr = base58check(bytes([111])+h160)
+          wif = base58check(bytes([239])+bytes.fromhex('00'*31+'01')+b'\x01')
+          prev = '11'*32
+          pk = bytes.fromhex('76a914')+h160+bytes.fromhex('88ac')
+          assert 'raven-tx' in call('-help')
+          raw = call('-create', 'nversion=1', 'in='+prev+':0', 'outaddr=1:'+addr)
+          expected = (struct.pack('<I',1)+b'\x01'+bytes.fromhex(prev)+struct.pack('<I',0)+b'\x00'+struct.pack('<I',0xffffffff)+b'\x01'+struct.pack('<Q',100000000)+bytes([len(pk)])+pk+struct.pack('<I',0)).hex()
+          assert raw == expected, (raw,expected)
+          assert call(raw) == raw
+          txid=hashlib.sha256(hashlib.sha256(bytes.fromhex(raw)).digest()).digest()[::-1].hex()
+          assert call('-txid',raw)==txid
+          parsed=json.loads(call('-json',raw))
+          assert parsed['txid']==txid and parsed['vout'][0]['scriptPubKey']['hex']==pk.hex()
+          assert parsed['vout'][0]['scriptPubKey']['addresses']==[addr]
+          print('OFFLINE_CREATE_DECODE_TXID_PASS')
+          # Deliberately public synthetic key, fake prevout, no network or funds.
+          signed=call(raw,'set=privatekeys:'+json.dumps([wif]),'set=prevtxs:'+json.dumps([{'txid':prev,'vout':0,'scriptPubKey':pk.hex(),'amount':1}]),'sign=ALL')
+          assert signed != raw
+          sig=json.loads(call('-json',signed))['vin'][0]['scriptSig']['hex']
+          assert len(sig)>100 and pubkey.hex() in sig
+          print('OFFLINE_SIGN_SCRIPT_PRESENT_PASS (not independent signature verification)')
+          bad=subprocess.run([tx,'-regtest','not-hex'],capture_output=True,text=True,timeout=20)
+          assert bad.returncode==1 and 'invalid transaction encoding' in bad.stderr
+          print('OFFLINE_MALFORMED_INPUT_PASS')
+          PY
+          # Do not claim the permanently skipped historical runner actually ran:
+          # import it, call its individual test function directly, and collect all outcomes.
+          python3 - <<'PY' | tee "$EVIDENCE/legacy-fixtures.log"
+          import importlib.util, json, traceback
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location('legacy', 'test/util/raven-util-test.py')
+          module=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          data=Path('test/util/data').resolve()
+          tests=json.loads((data/'raven-util-test.json').read_text())
+          root=str(Path.cwd())
+          env={'BUILDDIR':root,'SRCDIR':root,'EXEEXT':''}
+          failed=0
+          for n,case in enumerate(tests,1):
+              try:
+                  module.bctest(str(data),case,env)
+                  print(f'LEGACY {n} PASS {case["description"]}')
+              except (Exception,SystemExit) as exc:
+                  failed+=1
+                  print(f'LEGACY {n} FAIL {case["description"]}: {type(exc).__name__}')
+          print(f'LEGACY total={len(tests)} passed={len(tests)-failed} failed={failed}')
+          PY
+      - name: Inspect unresolved archive dependencies
+        if: always()
+        working-directory: target
+        run: |
+          set -euo pipefail
+          if [ -f "$EVIDENCE/raven-tx.log" ]; then
+            grep 'undefined reference' "$EVIDENCE/raven-tx.log" | tee "$EVIDENCE/undefined.log" || true
+          fi
+          for f in src/libraven_common.a src/libraven_server.a src/libraven_wallet.a src/libraven_consensus.a src/libraven_util.a; do
+            if [ -f "$f" ]; then
+              nm -A -C --defined-only "$f" | grep -E ' T (AreAssetsDeployed|GetAssetData|GetMaxBlockWeight|AssetFromTransaction|CTransaction::IsNewAsset|CWallet::IsMine)\(' >> "$EVIDENCE/symbol-providers.log" || true
+            fi
+          done
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git rev-parse HEAD | tee "$EVIDENCE/source.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raven-tx-probe-${{ github.run_id }}
+          path: ${{ github.workspace }}/raven-tx-evidence
+          retention-days: 30
+          if-no-files-found: warn
