@@ -1,4 +1,4 @@
-name: Issue 1187 prototype v2 dual build verification
+name: Issue 1187 prototype v3 dual build verification
 on:
   push:
     branches: [investigate/issue1187-walletless-build]
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kcpunk666/Ravencoin
-          ref: b33548c92204bc22da05086dc94234e52310c075
+          ref: f615a1303039e56e9a9816839b078150aeaf48bb
           persist-credentials: false
           path: prototype
       - uses: actions/setup-python@v5
@@ -97,7 +97,7 @@ jobs:
               ('./configure --prefix="$prefix" --without-gui --without-miniupnpc', './configure --prefix="$prefix" --disable-wallet --without-gui --without-miniupnpc'),
               ("for opt in ('ENABLE_RAVEND', 'ENABLE_UTILS', 'ENABLE_WALLET'):", "for opt in ('ENABLE_RAVEND', 'ENABLE_UTILS'):"),
               ("    assert c['components'].getboolean(opt), opt", "    assert c['components'].getboolean(opt), opt\nassert not c['components'].getboolean('ENABLE_WALLET'), 'wallet not disabled'\nprint('WALLET_DISABLED_CONFIRMED')"),
-              ('make -C src -j"$JOBS" ravend raven-cli', 'make -k -C src -j"$JOBS" ravend raven-cli raven-tx'),
+              ('make -C src -j"$JOBS" ravend raven-cli', 'make -k -C src -j"$JOBS" ravend raven-cli'),
               ('git diff --exit-code HEAD -- src test configure.ac', 'git diff --check'),
           ]
           if os.environ['WALLET_MODE'] == 'enabled':
@@ -108,12 +108,18 @@ jobs:
           Path(sys.argv[1]).write_text(s)
           PY
           cp "$RUNNER_TEMP/walletless-build.sh" "$EVIDENCE/build-wrapper.sh"
-      - name: Build daemon, CLI and raw transaction utility in selected mode
+      - name: Build daemon and CLI in selected mode
         id: build
         working-directory: target
         run: |
           set -euo pipefail
           bash "$RUNNER_TEMP/walletless-build.sh" 2>&1 | tee "$EVIDENCE/build.log"
+      - name: Build raw transaction utility separately
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" raven-tx 2>&1 | tee "$EVIDENCE/rawtx-build.log"
           test -x src/raven-tx
       - name: Wallet-disabled regtest startup and RPC smoke
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.wallet == 'disabled' }}
@@ -136,6 +142,8 @@ jobs:
           fi
           cat "$EVIDENCE/wallet-rpc.log"
           grep -q -- '-32601' "$EVIDENCE/wallet-rpc.log"
+          timeout 90s "${cli[@]}" generatetoaddress 3 msf4WtN1YQKXvNtvdFYt9JBnUD2FB41kjr | tee "$EVIDENCE/mined-blocks.json"
+          test "$("${cli[@]}" getblockcount)" = 3
           test -z "$(find "$root" -name wallet.dat -print -quit)"
           "${cli[@]}" stop
           echo WALLETLESS_RPC_SMOKE_PASS
