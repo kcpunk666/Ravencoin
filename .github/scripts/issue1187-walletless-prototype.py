@@ -26,11 +26,7 @@ for name in files:
     assert count > 0, name
     # Make ENABLE_WALLET visible before evaluating any guarded include.
     first_include = s.index('#include ')
-    s = s[:first_include] + '#if defined(HAVE_CONFIG_H)\
-#include "config/raven-config.h"\
-#endif\
-\
-' + s[first_include:]
+    s = s[:first_include] + '#if defined(HAVE_CONFIG_H)\n#include "config/raven-config.h"\n#endif\n\n' + s[first_include:]
     if name == 'core_write.cpp':
         s = replace_once(s, '#include <iomanip>\n', '#include <iomanip>\n#include <cmath>\n')
     if name == 'miner.cpp':
