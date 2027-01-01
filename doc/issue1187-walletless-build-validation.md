@@ -23,3 +23,13 @@ Both builds failed with fatal error: db_cxx.h: No such file or directory, from w
 Tracked source integrity checks passed, and diagnostics were uploaded. Daemon/RPC smoke and native unit tests were skipped because no complete binaries were available. This is a reproducible source/feature-configuration issue, not a missing required dependency. Installing BDB to hide the failure would not validate a genuinely wallet-disabled node.
 
 Initial source review suggests guarding wallet-only includes and code, preserving common consensus and asset processing, and verifying both wallet-disabled and wallet-enabled builds. Further errors may surface after the first set of includes is resolved; no fix has been validated yet. No upstream PRs, master or develop changed.
+
+## First compile isolation prototype
+
+Run: https://github.com/kcpunk666/Ravencoin/actions/runs/53081744460. Prototype script at `d740ce3d1b0e9d74e9f9bbbb9df8f1ccb566ed33`, applied only to a disposable exact master checkout. The build again confirmed no BDB header and wallet disabled. All original missing-BDB diagnostic failures were eliminated, but compilation still failed: CAssetOutputEntry was incomplete in validation.cpp, coins.cpp, core_write.cpp, consensus/tx_verify.cpp and assets/assets.cpp; unqualified make_pair calls also failed in tx_verify.cpp; rpc/assets.cpp had an unmatched preprocessor directive introduced by our prototype when the insertion matched a commented include. Source-diff integrity and artifact upload succeeded; runtime and unit tests remained skipped.
+
+## Prototype v2
+
+Script commit `b33548c92204bc22da05086dc94234e52310c075` moves the CAssetOutputEntry definition intact from wallet/wallet.h to the existing shared assets/assettypes.h (which wallet.h already includes), qualifies three existing make_pair calls, and matches only an actual preprocessor include when inserting configuration guards. No field or consensus rule change is intended.
+
+Verification run: https://github.com/kcpunk666/Ravencoin/actions/runs/53082659572, workflow commit `0a630986316fbb3269857b2b41f58639f961a51c`. Both wallet-disabled and wallet-enabled builds are queued on the same exact master base and prototype. Native unit checks in both, wallet-disabled startup/RPC smoke, and complete basic wallet-enabled functional suite will execute if builds succeed. These are experiments, not yet a validated fix or an upstream PR.
