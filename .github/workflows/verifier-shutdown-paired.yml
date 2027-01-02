@@ -1,0 +1,173 @@
+name: Paired verifier candidate shutdown comparison
+on:
+  push:
+    branches: [investigate/verifier-serialization-boundary]
+    paths: ['.github/workflows/verifier-shutdown-paired.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.first }}-first paired comparison
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [master, candidate]
+    env:
+      JOBS: '4'
+      PROFILE: pinned
+      EVENT_VARIANT: pinned
+      FIRST: ${{ matrix.first }}
+      MASTER_SHA: 6d48ae0175b10283248146ae3080e2ba70966739
+      CANDIDATE_SHA: cb8ff3ffb8809bb9e72803a433660002d3e18a9a
+      EVIDENCE: ${{ github.workspace }}/verifier-shutdown-paired-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: 6d48ae0175b10283248146ae3080e2ba70966739
+          persist-credentials: false
+          path: master
+      - uses: actions/checkout@v4
+        with:
+          ref: cb8ff3ffb8809bb9e72803a433660002d3e18a9a
+          fetch-depth: 4
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm both exact sources and install tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE/master" "$EVIDENCE/candidate"
+          test "$(git -C master rev-parse HEAD)" = "$MASTER_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git -C candidate diff --name-only "$MASTER_SHA" HEAD)" = "$(printf 'src/rpc/assets.cpp\ntest/functional/feature_restricted_assets.py')"
+          git -C candidate diff --check "$MASTER_SHA" HEAD
+          git -C master diff --exit-code HEAD
+          git -C candidate diff --exit-code HEAD
+          cmp master/test/functional/feature_shutdown.py candidate/test/functional/feature_shutdown.py
+          diff -qr master/test/functional/test_framework candidate/test/functional/test_framework
+          uname -a | tee "$EVIDENCE/host.log"
+          lscpu >> "$EVIDENCE/host.log"
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('master/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build both nodes on the same runner in counterbalanced order
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/raven-cache"
+          second=candidate
+          if [ "$FIRST" = candidate ]; then second=master; fi
+          for lane in "$FIRST" "$second"; do
+            target="$MASTER_SHA"
+            if [ "$lane" = candidate ]; then target="$CANDIDATE_SHA"; fi
+            buildtmp="$RUNNER_TEMP/paired-build-$lane"
+            mkdir -p "$buildtmp"
+            ln -s "$RUNNER_TEMP/raven-cache" "$buildtmp/raven-cache"
+            (
+              cd "$lane"
+              export RUNNER_TEMP="$buildtmp" TARGET_SHA="$target" EVIDENCE="$EVIDENCE/$lane"
+              bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+              make -C src -j"$JOBS" test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+              test -x src/ravend && test -x src/raven-cli && test -x src/test/test_raven_hash
+              git diff --exit-code HEAD
+            )
+          done
+      - name: Warm common unmodified shutdown harness
+        working-directory: master
+        run: |
+          set -euo pipefail
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          warm="$(mktemp -d "$RUNNER_TEMP/verifier-paired-warm.XXXXXX")"
+          timeout --kill-after=30s 5m python3 test/functional/p2p_leak_tx.py --tmpdir="$warm/test" 2>&1 | tee "$EVIDENCE/warm.log"
+      - name: Forty paired shutdown trials (alternating order)
+        working-directory: master
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          root="$(mktemp -d "$RUNNER_TEMP/verifier-paired.XXXXXX")"
+          printf 'pair\tposition\tlane\texit_code\tclass\telapsed_ms\n' > "$EVIDENCE/results.tsv"
+          second=candidate
+          if [ "$FIRST" = candidate ]; then second=master; fi
+          for i in $(seq 1 40); do
+            order=("$FIRST" "$second")
+            if [ "$((i%2))" = 0 ]; then order=("$second" "$FIRST"); fi
+            pos=0
+            for lane in "${order[@]}"; do
+              pos=$((pos+1))
+              log="$EVIDENCE/$lane/shutdown-$i"
+              datadir="$root/$lane-$i"
+              src="$GITHUB_WORKSPACE/$lane/src"
+              seed=$((10000+2*i+pos))
+              start="$(date +%s%N)"
+              rc=0
+              RAVEND="$src/ravend" RAVENCLI="$src/raven-cli" timeout --kill-after=10s 5m python3 test/functional/feature_shutdown.py --srcdir="$src" --portseed="$seed" --nocleanup --tmpdir="$datadir" >"$log.stdout" 2>"$log.stderr" || rc=$?
+              elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+              if [ "$rc" = 0 ] && grep -q 'Tests successful' "$log.stdout" && test ! -s "$log.stderr"; then
+                class=PASS
+              elif [ "$rc" = 0 ] && grep -q 'Tests successful' "$log.stdout" && grep -q 'Exception in thread.*test_long_call' "$log.stderr" && grep -q 'RemoteDisconnected' "$log.stderr" && grep -q 'ConnectionRefusedError' "$log.stderr"; then
+                class=BACKGROUND_RPC_EXCEPTION
+              else
+                class=OTHER_FAILURE
+              fi
+              printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$pos" "$lane" "$rc" "$class" "$elapsed" >> "$EVIDENCE/results.tsv"
+              echo "PAIRED trial=$i position=$pos lane=$lane result=$class exit=$rc elapsed_ms=$elapsed"
+              if [ "$class" != PASS ]; then
+                cat "$log.stdout" "$log.stderr"
+                if [ -f "$datadir/node0/regtest/debug.log" ]; then cp "$datadir/node0/regtest/debug.log" "$log.debug.log"; fi
+                if [ -f "$datadir/test_framework.log" ]; then cp "$datadir/test_framework.log" "$log.framework.log"; fi
+              fi
+            done
+          done
+          python3 - <<'PY' | tee "$EVIDENCE/summary.log"
+          import csv, os, collections, statistics
+          with open(os.environ['EVIDENCE']+'/results.tsv') as f:
+              rows=list(csv.DictReader(f, delimiter='\t'))
+          assert len(rows)==80
+          pairs=collections.defaultdict(dict)
+          for row in rows:
+              assert row['lane'] not in pairs[row['pair']]
+              pairs[row['pair']][row['lane']]=row['class']
+          assert len(pairs)==40 and all(set(p)=={'master','candidate'} for p in pairs.values())
+          for lane in ('master','candidate'):
+              group=[r for r in rows if r['lane']==lane]
+              counts=collections.Counter(r['class'] for r in group)
+              times=[int(r['elapsed_ms']) for r in group]
+              print('PAIRED_SUMMARY',lane,'total=40',dict(counts),'median_elapsed_ms=',statistics.median(times))
+          discordance=collections.Counter((p['master'],p['candidate']) for p in pairs.values())
+          print('PAIRED_OUTCOMES', dict(discordance))
+          assert all(r['class']=='PASS' for r in rows), 'Strict failures retained'
+          PY
+      - name: Confirm both exact trees unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test "$(git -C master rev-parse HEAD)" = "$MASTER_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git -C master diff --exit-code HEAD
+          git -C candidate diff --exit-code HEAD
+          git -C master status --porcelain | tee "$EVIDENCE/master/source-status.log"
+          git -C candidate status --porcelain | tee "$EVIDENCE/candidate/source-status.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verifier-shutdown-paired-${{ matrix.first }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/verifier-shutdown-paired-evidence
+          retention-days: 30
+          if-no-files-found: warn
