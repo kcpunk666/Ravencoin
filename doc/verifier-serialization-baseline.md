@@ -47,3 +47,22 @@ All 12 rejected issuance calls at lengths 75–80 (six per revision) increased t
 - All three focused functional scripts passed: feature_restricted_assets (now includes boundary assertions), feature_assets_reorg and feature_assets_mempool.
 - Pre-existing Python SyntaxWarnings visible. Ubuntu 22.04, no GUI or public network.
 - [Full native/functional suite and 15 repeat tests per revision](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368) in progress on exact candidate and clean master control; not yet complete.
+
+## Full regression comparison
+
+[Run 53226499368](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368) exact candidate cb8ff3ffb8809bb9e72803a433660002d3e18a9a and pristine master 6d48ae0175b10283248146ae3080e2ba70966739.
+
+| Test | Master control | Candidate |
+|---|---|---|
+| Native unit tests | 326/326 | 326/326 |
+| Basic functional suite | 95/95 | 95/95 |
+| Restricted asset repeats | 5/5 | 5/5 (11 boundary cases each) |
+| Reorg repeats | 5/5 | 5/5 |
+| Shutdown repeats, strict stdout/stderr | 5/5 | 4/5 |
+| Exact source integrity and artifacts | Pass | Pass |
+
+Candidate shutdown repetition 5 exited 0 and printed Tests successful, but the background test_long_call thread emitted RemoteDisconnected followed by ConnectionRefusedError during waitfornewblock. Strict check failed and job is red; no suppression. This signature has been observed on unrelated prior testing (see [raven-tx investigation](https://github.com/kcpunk666/Ravencoin/blob/64f8d5ad830f92838ff73c9dcb78a2ac28fb52e7/doc/raven-tx-link-investigation.md)). It is not established that the new change caused the failure or that the failure is harmless. The verifier candidate does not change the shutdown implementation.
+
+- [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/job/164829276152), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/artifacts/18437208167).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/job/164829276482), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/artifacts/18436777970).
+- [Dedicated comparison](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114) queued: 50 fresh shutdown repetitions per revision with individual elapsed times, strict status, classification, and synthetic regtest failure logs. Hold upstream submission pending results.
