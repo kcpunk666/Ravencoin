@@ -1,0 +1,315 @@
+name: Asset RPC phase 2 integration A-B
+on:
+  push:
+    branches: [ci/asset-rpc-phase2]
+    paths: ['.github/workflows/asset-rpc-phase2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: asset-rpc-phase2-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'kcpunk666/Ravencoin'
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: phase1-pinned
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: 30a8d35f7425484e3cb368db9d55346a957810e7
+          - lane: phase2-pinned
+            event: pinned
+            repo: kcpunk666/Ravencoin
+            revision: ab25299946337b858a27df107f8b6df50f734f15
+          - lane: phase1-legacy
+            event: legacy
+            repo: kcpunk666/Ravencoin
+            revision: 30a8d35f7425484e3cb368db9d55346a957810e7
+          - lane: phase2-legacy
+            event: legacy
+            repo: kcpunk666/Ravencoin
+            revision: ab25299946337b858a27df107f8b6df50f734f15
+    env:
+      JOBS: '4'
+      EVIDENCE: ${{ github.workspace }}/phase2-evidence
+      TARGET_SHA: ${{ matrix.revision }}
+      PROFILE: pinned
+      EVENT_VARIANT: ${{ matrix.event }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 73069cb1bf075fb04322edba451c9805ce420baa
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          fetch-depth: 2
+          path: target
+      - uses: actions/checkout@v4
+        with:
+          repository: kcpunk666/Ravencoin
+          ref: 30a8d35f7425484e3cb368db9d55346a957810e7
+          persist-credentials: false
+          path: diagnostic
+      - uses: actions/checkout@v4
+        if: matrix.event == 'legacy'
+        with:
+          repository: libevent/libevent
+          ref: e7ff4ef2b4fc950a765008c18e74281cdb5e7668 # release-2.1.8-stable
+          persist-credentials: false
+          path: libevent-legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm exact source and install tools
+        working-directory: target
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test -f ../harness/.github/scripts/rpc-full-ab-evidence.py
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
+          git diff --exit-code HEAD
+          if [ "$TARGET_SHA" = "30a8d35f7425484e3cb368db9d55346a957810e7" ]; then
+            git diff --check 6d48ae0175b10283248146ae3080e2ba70966739 HEAD
+            test "$(git diff --name-only 6d48ae0175b10283248146ae3080e2ba70966739 HEAD)" = "$(printf 'src/httpserver.cpp\nsrc/wallet/crypter.cpp\nsrc/wallet/test/crypto_tests.cpp\ntest/functional/feature_shutdown.py\ntest/functional/p2p_leak_tx.py\ntest/functional/test_framework/port_allocator.py\ntest/functional/test_framework/test_framework.py\ntest/functional/test_framework/util.py')"
+          fi
+          if [ "$TARGET_SHA" = "ab25299946337b858a27df107f8b6df50f734f15" ]; then
+            git diff --check 30a8d35f7425484e3cb368db9d55346a957810e7 HEAD
+            test "$(git diff --name-only 30a8d35f7425484e3cb368db9d55346a957810e7 HEAD)" = "$(printf 'src/rpc/assets.cpp\nsrc/rpc/client.cpp\nsrc/wallet/rpcwallet.cpp\ntest/functional/feature_restricted_assets.py\ntest/functional/rpc_asset_named_arguments.py\ntest/functional/rpc_assettransfer.py\ntest/functional/rpc_snapshot_purge.py\ntest/functional/test_runner.py')"
+            test "$(git rev-parse HEAD:src/rpc/assets.cpp)" = "1d3e4f0a82cbb4b87229bd3ebe5e9cbd682ec4a3"
+            test "$(git rev-parse HEAD:src/rpc/client.cpp)" = "712ffdd59a7a1fb956de2d2af1b16f46353b42ca"
+            test "$(git rev-parse HEAD:test/functional/rpc_asset_named_arguments.py)" = "2d59288b8185340400e171213618d202c99fb242"
+            test "$(git rev-parse HEAD:test/functional/test_runner.py)" = "7bc95790cc23e1342c509ae7f6b3e8d7c3302207"
+            test "$(git rev-parse HEAD:src/wallet/rpcwallet.cpp)" = "aeae4f9136bac21e23c27a28363b6d65a51ef490"
+            test "$(git rev-parse HEAD:test/functional/rpc_assettransfer.py)" = "5dbc7077adb138b35c459d646fd8a9b4883c0694"
+            test "$(git rev-parse HEAD:test/functional/rpc_snapshot_purge.py)" = "f83d03e70f89527a1ac9d111dee93a29850f0c84"
+            test "$(git rev-parse HEAD:test/functional/feature_restricted_assets.py)" = "16ec6336ca1808df9630fcbe0ba276d6d8f06c8c"
+          fi
+          test "$(git rev-parse HEAD:src/httpserver.cpp)" = "32773495af02603e8b682265b03f5d8f9beb8bca"
+          test "$(git rev-parse HEAD:test/functional/feature_shutdown.py)" = "8587f158a2d1ccc80166bcc2483e98daabffdb1b"
+          test "$(git rev-parse HEAD:src/wallet/crypter.cpp)" = "2a51aa78ac43c67ea20f5186a5b03fd83f3a6fc5"
+          test "$(git rev-parse HEAD:src/wallet/test/crypto_tests.cpp)" = "5dbedb5f5f9d0db2895e5b5e7d02471bc1aa925c"
+          test "$(git rev-parse HEAD:test/functional/p2p_leak_tx.py)" = "87f354c79eb6640513f1d11f3f24563c7d9dc76a"
+          test "$(git rev-parse HEAD:test/functional/test_framework/port_allocator.py)" = "6acc252ccc67c6ba014331305695537c30d8ff59"
+          test "$(git rev-parse HEAD:test/functional/test_framework/util.py)" = "e45ae4ccb4fe7e6c4e0d8a631321468d1eb82d88"
+          test "$(git rev-parse HEAD:test/functional/test_framework/test_framework.py)" = "82aa03392a53fba40dbd2cd7f83c1e714ca6f09c"
+          python3 -m pip install --disable-pip-version-check 'pyzmq==26.4.0'
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bsdextrautils curl ca-certificates
+      - name: Restore pinned dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/raven-cache/sources
+            ${{ runner.temp }}/raven-cache/built
+          key: pr1278-pinned-ubuntu22-v2-${{ hashFiles('target/depends/**', 'harness/.github/scripts/pr1278-build.sh') }}
+      - name: Build wallet-enabled daemon and CLI
+        id: build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          bash ../harness/.github/scripts/rpc-shutdown-stress-build.sh 2>&1 | tee "$EVIDENCE/build.log"
+          grep -E '^EVENT(_PTHREADS)?_(CFLAGS|LIBS)=' config.log | tee "$EVIDENCE/event-config.log"
+      - name: Build functional hashing helper
+        id: helper
+        working-directory: target
+        run: |
+          set -euo pipefail
+          make -C src -j"$JOBS" test/test_raven test/test_raven_hash 2>&1 | tee "$EVIDENCE/hash-build.log"
+          test -x src/test/test_raven && test -x src/test/test_raven_hash
+      - name: Full native unit suite
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=30s 25m src/test/test_raven --log_level=message 2>&1 | tee "$EVIDENCE/unit.log"
+          grep -E "Running 328 test cases" "$EVIDENCE/unit.log"
+      - name: Run complete unmodified default functional suite
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        id: functional
+        working-directory: target
+        run: |
+          set -euo pipefail
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          python3 -m compileall -q test/functional 2>&1 | tee "$EVIDENCE/python-compile.log"
+          mkdir -p "$RUNNER_TEMP/full-ab"
+          rc=0
+          timeout --kill-after=30s 65m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=400 --tmpdirprefix="$RUNNER_TEMP/full-ab" 2>&1 | tee "$EVIDENCE/full-functional.log" || rc="$?"
+          printf '%s\n' "$rc" > "$EVIDENCE/runner-exit-code.txt"
+          # Keep failure data separate. Never archive wallets, cookies or chain state.
+          python3 ../harness/.github/scripts/rpc-full-ab-evidence.py "$EVIDENCE" "$RUNNER_TEMP/full-ab"
+          test "$rc" -eq 0
+          export EXPECTED_FUNCTIONAL=95
+          if [ "$TARGET_SHA" = "ab25299946337b858a27df107f8b6df50f734f15" ]; then export EXPECTED_FUNCTIONAL=97; fi
+          python3 -c 'import json,os; r=json.load(open(os.environ["EVIDENCE"]+"/summary.json")); n=int(os.environ["EXPECTED_FUNCTIONAL"]); assert r["passed"] == n and r["failed"] == r["skipped"] == 0 and r["total"] == n, r'
+      - name: Strict shutdown comparison with common diagnostic harness
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/phase1-shutdown.XXXXXX")"
+          probe=test/functional/phase1_shutdown_probe.py
+          test ! -e "$probe"
+          cp ../diagnostic/test/functional/feature_shutdown.py "$probe"
+          trap 'rm -f "$probe"' EXIT
+          printf 'trial\tdelay_ms\texit_code\tresult\telapsed_ms\n' > "$EVIDENCE/shutdown.tsv"
+          failed=0
+          for i in $(seq 1 20); do
+            delay=0
+            if [ "$((i%2))" = 0 ]; then delay=1000; fi
+            log="$EVIDENCE/shutdown-$i"
+            rc=0
+            start="$(date +%s%N)"
+            timeout --kill-after=10s 5m python3 "$probe" --shutdown-delay="$delay" --tmpdir="$root/trial-$i" >"$log.stdout" 2>"$log.stderr" || rc=$?
+            elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+            result=PASS
+            if [ "$rc" != 0 ] || ! grep -q 'Tests successful' "$log.stdout" || ! grep -q "Testing stop with delay $delay ms" "$log.stdout" || test -s "$log.stderr"; then
+              result=FAIL
+              failed=$((failed+1))
+              cat "$log.stdout" "$log.stderr"
+            fi
+            printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$delay" "$rc" "$result" "$elapsed" >> "$EVIDENCE/shutdown.tsv"
+            echo "SHUTDOWN trial=$i delay=$delay result=$result elapsed_ms=$elapsed"
+          done
+          echo "SHUTDOWN total=20 failed=$failed"
+          test "$failed" = 0
+      - name: Cold and warm wallet cache comparison
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/phase1-cache.XXXXXX")"
+          failed=0
+          for test in wallet_listtransactions wallet_listreceivedby; do
+            for i in 1 2 3; do
+              cache="$root/$test-$i-cache"
+              for state in cold warm; do
+                log="$EVIDENCE/$test-$i-$state"
+                if timeout --kill-after=10s 5m python3 "test/functional/$test.py" --cachedir="$cache" --tmpdir="$root/$test-$i-$state" >"$log.stdout" 2>"$log.stderr" && grep -q 'Tests successful' "$log.stdout" && test ! -s "$log.stderr"; then
+                  echo "CACHE $test $i $state PASS"
+                else
+                  echo "CACHE $test $i $state FAIL"
+                  cat "$log.stdout" "$log.stderr"
+                  failed=$((failed+1))
+                fi
+              done
+            done
+          done
+          echo "CACHE total=12 failed=$failed"
+          test "$failed" = 0
+      - name: Concurrent fresh-wallet and P2P tests
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/phase1-parallel.XXXXXX")"
+          failed=0
+          for i in $(seq 1 10); do
+            pids=()
+            names=(wallet_encryption p2p_leak_tx wallet_bip44)
+            for name in "${names[@]}"; do
+              log="$EVIDENCE/$name-parallel-$i"
+              timeout --kill-after=10s 8m python3 "test/functional/$name.py" --portseed="$i" --cachedir="$root/$name-$i-cache" --tmpdir="$root/$name-$i" >"$log.stdout" 2>"$log.stderr" &
+              pids+=("$!")
+            done
+            for j in 0 1 2; do
+              name="${names[$j]}"
+              log="$EVIDENCE/$name-parallel-$i"
+              if wait "${pids[$j]}" && grep -q 'Tests successful' "$log.stdout" && test ! -s "$log.stderr"; then
+                echo "PARALLEL $name $i PASS"
+              else
+                echo "PARALLEL $name $i FAIL"
+                cat "$log.stdout" "$log.stderr"
+                failed=$((failed+1))
+              fi
+            done
+          done
+          echo "PARALLEL total=30 failed=$failed"
+          test "$failed" = 0
+      - name: Repeat asset RPC and wallet-state functional checks
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export RAVEND="$PWD/src/ravend" RAVENCLI="$PWD/src/raven-cli"
+          root="$(mktemp -d "$RUNNER_TEMP/phase2-assets.XXXXXX")"
+          tests=(rpc_assettransfer feature_restricted_assets)
+          if [ "$TARGET_SHA" = "ab25299946337b858a27df107f8b6df50f734f15" ]; then tests+=(rpc_asset_named_arguments rpc_snapshot_purge); fi
+          printf 'test\ttrial\texit_code\tresult\telapsed_ms\n' > "$EVIDENCE/asset-repeats.tsv"
+          failed=0
+          total=0
+          for name in "${tests[@]}"; do
+            repeats=5
+            if [ "$name" = rpc_asset_named_arguments ] || [ "$name" = rpc_snapshot_purge ]; then repeats=3; fi
+            for i in $(seq 1 "$repeats"); do
+              log="$EVIDENCE/$name-repeat-$i"
+              rc=0
+              start="$(date +%s%N)"
+              timeout --kill-after=10s 15m python3 "test/functional/$name.py" --tmpdir="$root/$name-$i" --cachedir="$root/$name-cache" >"$log.stdout" 2>"$log.stderr" || rc=$?
+              elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+              result=PASS
+              if [ "$rc" != 0 ] || ! grep -q 'Tests successful' "$log.stdout" || test -s "$log.stderr"; then result=FAIL; fi
+              if [ "$result" = PASS ] && [ "$TARGET_SHA" = "ab25299946337b858a27df107f8b6df50f734f15" ]; then
+                case "$name" in
+                  rpc_assettransfer)
+                    if [ "$(grep -c 'requested=.* expected=.* bytes=.* actual_fee=' "$log.stdout")" != 4 ]; then result=FAIL; fi ;;
+                  feature_restricted_assets)
+                    if [ "$(grep -c 'VERIFIER_PREFLIGHT length=.* PASS' "$log.stdout")" != 11 ] || ! grep -q 'VERIFIER_PREFLIGHT omitted and disabled verifier-change controls PASS' "$log.stdout"; then result=FAIL; fi ;;
+                  rpc_asset_named_arguments|rpc_snapshot_purge)
+                    expected=13
+                    if [ "$name" = rpc_snapshot_purge ]; then expected=6; fi
+                    if ! python3 - "$log.stdout" "$expected" <<'PY'
+          import json, sys
+          lines=[line for line in open(sys.argv[1]) if line.startswith("SUMMARY ")]
+          assert len(lines)==1, lines
+          value=json.loads(lines[0][8:])
+          expected=int(sys.argv[2])
+          assert value["total"]==value["passed"]==expected and value["failed"]==[], value
+          PY
+                    then result=FAIL; fi ;;
+                esac
+              fi
+              if [ "$result" != PASS ]; then
+                cat "$log.stdout" "$log.stderr"
+                failed=$((failed+1))
+              fi
+              total=$((total+1))
+              printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$i" "$rc" "$result" "$elapsed" >> "$EVIDENCE/asset-repeats.tsv"
+              echo "ASSET_REPEAT $name trial=$i result=$result elapsed_ms=$elapsed"
+            done
+          done
+          echo "ASSET_REPEAT total=$total failed=$failed"
+          test "$failed" = 0
+      - name: Verify exact source unchanged
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        working-directory: target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git diff --exit-code HEAD -- src test configure.ac depends
+          git status --porcelain | tee "$EVIDENCE/final-status.log"
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2-${{ matrix.lane }}-${{ github.run_id }}
+          path: ${{ github.workspace }}/phase2-evidence
+          retention-days: 30
+          if-no-files-found: warn
