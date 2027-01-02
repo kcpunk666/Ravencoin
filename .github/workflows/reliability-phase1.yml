@@ -75,6 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$EVIDENCE"
+          test -f ../harness/.github/scripts/rpc-full-ab-evidence.py
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
           git log -1 --format='%H %s' | tee "$EVIDENCE/source.log"
           git diff --exit-code HEAD
@@ -136,7 +137,7 @@ jobs:
           timeout --kill-after=30s 65m python3 test/functional/test_runner.py --jobs=2 --quiet --combinedlogslen=400 --tmpdirprefix="$RUNNER_TEMP/full-ab" 2>&1 | tee "$EVIDENCE/full-functional.log" || rc="$?"
           printf '%s\n' "$rc" > "$EVIDENCE/runner-exit-code.txt"
           # Keep failure data separate. Never archive wallets, cookies or chain state.
-          python3 ../harness/.github/scripts/rpc-phase1-evidence.py "$EVIDENCE" "$RUNNER_TEMP/full-ab"
+          python3 ../harness/.github/scripts/rpc-full-ab-evidence.py "$EVIDENCE" "$RUNNER_TEMP/full-ab"
           test "$rc" -eq 0
           python3 -c 'import json,os; r=json.load(open(os.environ["EVIDENCE"]+"/summary.json")); assert r["passed"] == 95 and r["failed"] == r["skipped"] == 0 and r["total"] == 95, r'
       - name: Strict shutdown comparison with common diagnostic harness
