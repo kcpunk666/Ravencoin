@@ -66,3 +66,21 @@ Candidate shutdown repetition 5 exited 0 and printed Tests successful, but the b
 - [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/job/164829276152), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/artifacts/18437208167).
 - [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/job/164829276482), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53226499368/artifacts/18436777970).
 - [Dedicated comparison](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114) queued: 50 fresh shutdown repetitions per revision with individual elapsed times, strict status, classification, and synthetic regtest failure logs. Hold upstream submission pending results.
+
+## Dedicated shutdown stress comparison
+
+[Run 53229923114](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114) completed all 50 repetitions per revision with source integrity and artifact upload.
+
+| Strict result | Master | Exact verifier candidate |
+|---|---:|---:|
+| Pass | 48 | 35 |
+| Successful stdout and exit 0, background RPC exception | 2 | 15 |
+| Other failure | 0 | 0 |
+| Median elapsed script time (ms) | 540 | 528 |
+| Min/max elapsed script time (ms) | 490/742 | 476/1139 |
+
+Both jobs are red: exception signature reproduces on unmodified master, but the higher observed rate on candidate (30% vs 4%) in this single unpaired comparison is a material discrepancy. Different CI runner assignments and execution timing are confounders; no causal inference or harmlessness claim. Wall-clock measurements include startup, Python harness and cleanup, not shutdown latency alone.
+
+- [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/job/164840342960), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/artifacts/18437237877).
+- [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/job/164840343293), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/artifacts/18438222494).
+- [Paired follow-up](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686): two runner replicates, both revisions built on each runner in opposite order, 40 paired trials per runner with alternated test order, common unchanged shutdown harness, explicit binary paths, distinct port seeds and retained strict failures. 160 executions planned. No PR submission until reviewed.
