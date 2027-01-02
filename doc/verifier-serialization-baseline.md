@@ -103,3 +103,20 @@ All 45 exceptions met the same background RPC signature; zero other failures. Of
 ## Diagnostic with pending shutdown fix
 
 [PR #1333](https://github.com/RavenProject/Ravencoin/pull/1333) remains open; its exact head 53af3a16e441ea186efe20f276aff12878bde07d modifies only src/httpserver.cpp and test/functional/feature_shutdown.py to preserve HTTP shutdown replies and propagate test-thread exceptions. It is not merged into master. [Positive-control run 53241199966](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966) queued: build exact #1333 alone and exact verifier candidate temporarily composed with the identical #1333 patch in disposable CI worktrees, verify patch byte equality; two counterbalanced hosts, 40 pairs per host using the strengthened shutdown test (20 immediate, 20 delayed per lane), and rerun candidate-specific restricted-asset regression on composed builds. This is diagnostic only, not a proposal to stack or modify either PR branch. Even a passing composed run would not make the standalone verifier job green.
+
+## Positive-control results and proposed review status
+
+[Run 53241199966](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966) completed successfully on both hosts. Exact #1333 patch applied byte-for-byte to the verifier candidate solely in disposable CI worktrees; both source checks and patch-equivalence assertions passed.
+
+| Strict strengthened shutdown test | #1333 alone | #1333 + verifier candidate |
+|---|---:|---:|
+| Immediate stop | 40/40 | 40/40 |
+| Delayed stop (1000 ms) | 40/40 | 40/40 |
+| Total | 80/80 | 80/80 |
+
+Both composed builds passed the restricted asset functional script, all 11 verifier boundaries and both no-change controls. No observed wallet state/mempool mutation on rejected verifier calls. Median full-script elapsed times were closely matched on both hosts: immediate 2439.5 vs 2439.0 ms and 2444.5 vs 2446.5 ms; delayed 3396.0 vs 3396.0 ms and 3397.0 vs 3398.0 ms. These are whole-script measurements; not standalone shutdown latency.
+
+- [Master-first job](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966/job/164876656301), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966/artifacts/18443545836).
+- [Candidate-first job](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966/job/164876656127), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966/artifacts/18442289122).
+
+Interpretation: the independent shutdown correction removes the observed symptom in these 160 strict trials, including with the verifier change present. This strengthens the case that the old shutdown path is the relevant failure mode, but the earlier standalone excess is real and unexplained; no causal or equivalence claim. The standalone verifier tree remains two files and its strict shutdown jobs remain red. The composed diagnostic is not an upstream merge or a full combined regression suite. Recommend a transparent standalone draft for maintainer review or wait for #1333 to merge and retest. Do not mark standalone as all-green or silently stack #1333 on it.
