@@ -84,3 +84,22 @@ Both jobs are red: exception signature reproduces on unmodified master, but the 
 - [Master job](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/job/164840342960), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/artifacts/18437237877).
 - [Candidate job](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/job/164840343293), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53229923114/artifacts/18438222494).
 - [Paired follow-up](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686): two runner replicates, both revisions built on each runner in opposite order, 40 paired trials per runner with alternated test order, common unchanged shutdown harness, explicit binary paths, distinct port seeds and retained strict failures. 160 executions planned. No PR submission until reviewed.
+
+## Same-runner paired comparison
+
+[Run 53231528686](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686) completed 80 pairs on two hosts, reversed build order and alternated test order; both exact source checks and artifact uploads passed.
+
+| Host | Master strict pass / background exception | Candidate strict pass / background exception |
+|---|---|---|
+| Master-first | 30 / 10 | 24 / 16 |
+| Candidate-first | 32 / 8 | 29 / 11 |
+| Total | 62 / 18 | 53 / 27 |
+
+All 45 exceptions met the same background RPC signature; zero other failures. Of 80 pairs, 40 both passed, 5 both had exceptions, 13 master-only exceptions, 22 candidate-only exceptions. Candidate excess persists in direction on both runners, but is smaller than the unpaired 50-per-lane result. This is an observed association, not an established mechanism. Median total script times on each host were nearly identical between revisions (455.5 vs 455.0 ms, 525.0 vs 526.5 ms). The results do not demonstrate equivalence. Both jobs are red and the PR remains on hold.
+
+- [Master-first job](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686/job/164845514780), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686/artifacts/18438137669).
+- [Candidate-first job](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686/job/164845515062), [artifact](https://github.com/kcpunk666/Ravencoin/actions/runs/53231528686/artifacts/18437644604).
+
+## Diagnostic with pending shutdown fix
+
+[PR #1333](https://github.com/RavenProject/Ravencoin/pull/1333) remains open; its exact head 53af3a16e441ea186efe20f276aff12878bde07d modifies only src/httpserver.cpp and test/functional/feature_shutdown.py to preserve HTTP shutdown replies and propagate test-thread exceptions. It is not merged into master. [Positive-control run 53241199966](https://github.com/kcpunk666/Ravencoin/actions/runs/53241199966) queued: build exact #1333 alone and exact verifier candidate temporarily composed with the identical #1333 patch in disposable CI worktrees, verify patch byte equality; two counterbalanced hosts, 40 pairs per host using the strengthened shutdown test (20 immediate, 20 delayed per lane), and rerun candidate-specific restricted-asset regression on composed builds. This is diagnostic only, not a proposal to stack or modify either PR branch. Even a passing composed run would not make the standalone verifier job green.
